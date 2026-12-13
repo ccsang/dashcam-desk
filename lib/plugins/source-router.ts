@@ -5,6 +5,7 @@ import type { PluginSnapshot } from './reconciler.ts';
 import { assertDesktopTestPath } from '../runtime/desktop-test.ts';
 
 export const GENERIC_SOURCE_ID = 'builtin.source.generic';
+const QUICKJS_PROBE_TIMEOUT_MS = 1500;
 
 export function indexedMediaEntries(
   files: readonly { name: string; relativePath: string }[],
@@ -46,7 +47,7 @@ export async function resolveSourceForCase(
   const entries = indexedMediaEntries(getIndexedFiles());
   let detected: SourceDevice | undefined;
   if (entries.length > 0) {
-    const probeDeadline = AbortSignal.timeout(150);
+    const probeDeadline = AbortSignal.timeout(QUICKJS_PROBE_TIMEOUT_MS);
     for (const provider of sources) {
       if (provider.ref.id === GENERIC_SOURCE_ID) continue;
       try {
@@ -91,7 +92,7 @@ export async function sourceCandidates(snapshot: PluginSnapshot, rootPath: strin
     if ((await lstat(path).catch(() => null))?.isDirectory() && await realpath(path).catch(() => '') === path)
       await sample(path, name, 12).catch(() => {});
   }
-  const probeDeadline = AbortSignal.timeout(150);
+  const probeDeadline = AbortSignal.timeout(QUICKJS_PROBE_TIMEOUT_MS);
   for (const provider of providers) {
     try {
       if (provider.manifest.runtime === 'quickjs-wasm' && probeDeadline.aborted) continue;
