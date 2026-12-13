@@ -40,7 +40,7 @@ export async function playbackPreviewFrame(file: IndexedMediaFile, offset: numbe
     '-map', '0:v:0', '-frames:v', '1', '-filter_threads', '1',
     '-vf', "scale=w='min(iw,960)':h='min(ih,540)':force_original_aspect_ratio=decrease:force_divisible_by=2",
     '-q:v', '4', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1',
-  ], { encoding: 'buffer', maxBuffer: 2 * 1024 * 1024, timeout: 8_000, signal });
+  ], { encoding: 'buffer', maxBuffer: 2 * 1024 * 1024, timeout: 8_000, signal, windowsHide: true });
   if (!stdout.length) throw new Error('无法读取原片预览。');
   return stdout;
 }

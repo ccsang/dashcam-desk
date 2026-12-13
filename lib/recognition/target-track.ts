@@ -38,7 +38,7 @@ export async function trackTarget(source: string, target: TargetAnchor, startSec
     const raw = await new Promise<string>((done, reject) => execFile(
       process.env.HYPERLPR_PYTHON || resolve('.data/hyperlpr-venv/bin/python'),
       [resolve('scripts/track-target.py'), source, config],
-      {timeout: 120000, maxBuffer: 4 * 1024 * 1024},
+      {timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true},
       (error, out) => error ? reject(Error('本地目标连续关联失败，不能确认车辆身份。')) : done(out),
     ));
     const result = JSON.parse(raw) as TargetTrack;

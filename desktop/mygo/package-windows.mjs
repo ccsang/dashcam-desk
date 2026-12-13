@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,14 +7,36 @@ import { parseArgs } from 'node:util';
 import { resolveBundleVersion } from './package-options.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const usage = '用法（Windows）：node desktop/mygo/package-windows.mjs [--production] [输出目录]';
-const { values: { production }, positionals } = parseArgs({
+const usage = '用法（Windows）：node desktop/mygo/package-windows.mjs [--production] [--portable] [--bundle-node path] [--bundle-ffmpeg path] [输出目录]';
+const {
+  values: {
+    production,
+    portable,
+    'bundle-node': bundleNodeArg,
+    'bundle-ffmpeg': bundleFfmpegArg,
+  },
+  positionals,
+} = parseArgs({
   options: {
     production: { type: 'boolean', default: false },
+    portable: { type: 'boolean', default: false },
+    'bundle-node': { type: 'string' },
+    'bundle-ffmpeg': { type: 'string' },
   },
   allowPositionals: true,
 });
 if (process.platform !== 'win32' || positionals.length > 1) throw Error(usage);
+
+async function resolveOptionalBinary(cliValue, envName, label) {
+  const raw = cliValue?.trim() || process.env[envName]?.trim();
+  if (!raw) return null;
+  const resolved = resolve(raw);
+  const info = await stat(resolved).catch(() => null);
+  if (!info || !info.isFile()) {
+    throw Error(`${label} 文件不存在：${resolved}`);
+  }
+  return resolved;
+}
 
 async function copyServerDependencies(destination) {
   const copied = new Map();
@@ -66,6 +88,9 @@ async function copyServerDependencies(destination) {
 }
 
 async function packageWindowsApp(output) {
+  const bundledNode = await resolveOptionalBinary(bundleNodeArg, 'ACCIDANT_BUNDLE_NODE', '内嵌 Node.js');
+  const bundledFfmpeg = await resolveOptionalBinary(bundleFfmpegArg, 'ACCIDANT_BUNDLE_FFMPEG', '内嵌 FFmpeg');
+
   const previousBundle = await lstat(output).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
     return null;
@@ -100,6 +125,16 @@ async function packageWindowsApp(output) {
       await cp(join(root, entry), target, { recursive: true });
     }
     await copyServerDependencies(join(resources, 'dist/local/node_modules'));
+    if (bundledNode || bundledFfmpeg) {
+      const runtimeDir = join(resources, 'runtime');
+      await mkdir(runtimeDir, { recursive: true });
+      if (bundledNode) await copyFile(bundledNode, join(runtimeDir, 'node.exe'));
+      if (bundledFfmpeg) await copyFile(bundledFfmpeg, join(runtimeDir, 'ffmpeg.exe'));
+    }
+    if (portable) {
+      await writeFile(join(appDir, 'portable.flag'), '1\n');
+    }
+    await cp(join(root, 'THIRD_PARTY_NOTICES.txt'), join(appDir, 'THIRD_PARTY_NOTICES.txt'));
     await cp(join(root, 'desktop/mygo/assets/app-icon.ico'), join(appDir, 'app-icon.ico'));
     await writeFile(join(resources, 'package.json'), '{"type":"module"}\n');
 

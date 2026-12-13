@@ -57,7 +57,7 @@ type localServer struct {
 	err        error
 }
 
-func startLocalServer(ctx context.Context, root, profile, node, channel, nativeToken string) (*localServer, error) {
+func startLocalServer(ctx context.Context, root, profile, node, channel, nativeToken string, portable bool) (*localServer, error) {
 	entry := filepath.Join(root, "dist", "local", "server.mjs")
 	if _, err := os.Stat(entry); err != nil {
 		return nil, fmt.Errorf("请先构建正式版本地服务: %w", err)
@@ -65,6 +65,9 @@ func startLocalServer(ctx context.Context, root, profile, node, channel, nativeT
 	command := exec.Command(node, entry)
 	command.Dir = root
 	command.Env = []string{"PORT=0", "ACCIDANT_MYGO_PLUGINS=1", "ACCIDANT_DESKTOP_CHANNEL=" + channel}
+	if portable {
+		command.Env = append(command.Env, "ACCIDANT_PORTABLE_DATA=1")
+	}
 	keys := localServerBaseEnvKeys()
 	serverToken, webSession := rand.Text(), rand.Text()
 	command.Env = append(command.Env, "ACCIDANT_DESKTOP_TOKEN="+serverToken, "ACCIDANT_MYGO_WEB_SESSION="+webSession)
@@ -146,7 +149,7 @@ func isOrigin(raw, origin string) bool {
 	return err == nil && parsed.User == nil && parsed.Scheme+"://"+parsed.Host == origin
 }
 
-func run(root, profile, node, channel string, smoke, nativePlayer bool) error {
+func run(root, profile, node, channel string, smoke, nativePlayer, portable bool) error {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
@@ -189,7 +192,7 @@ func run(root, profile, node, channel string, smoke, nativePlayer bool) error {
 	if nativePlayer {
 		nativeToken = rand.Text()
 	}
-	server, err := startLocalServer(startup, root, profile, node, channel, nativeToken)
+	server, err := startLocalServer(startup, root, profile, node, channel, nativeToken, portable)
 	cancel()
 	if err != nil {
 		return err
@@ -370,6 +373,17 @@ func main() {
 	nativePlayer := flag.Bool("native-player", false, "enable AppKit review playback in the MyGo test shell")
 	flag.Parse()
 
+	executable, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+	executable, err = filepath.EvalSymlinks(executable)
+	if err != nil {
+		log.Fatal(err)
+	}
+	app := appBundle(executable)
+	portable := isPortableBundle(app)
+
 	channel := appChannel
 	if *smoke {
 		channel = "test"
@@ -384,7 +398,7 @@ func main() {
 		if *testRoot != "" {
 			log.Fatal("正式模式使用独立的 -profile 资料目录")
 		}
-		if *profile == "" {
+		if *profile == "" && !portable {
 			config, err := os.UserConfigDir()
 			if err != nil {
 				log.Fatal(err)
@@ -399,21 +413,13 @@ func main() {
 	}
 	useNativePlayer := nativePlayerAvailable && (channel == "production" || *nativePlayer)
 
-	executable, err := os.Executable()
-	if err != nil {
-		log.Fatal(err)
-	}
-	executable, err = filepath.EvalSymlinks(executable)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if app := appBundle(executable); app != "" {
+	if app != "" {
 		*root, *profile, err = appLaunchPaths(app, *root, *profile, *smoke)
 		if err != nil {
 			log.Fatal(err)
 		}
 		home, _ := os.UserHomeDir()
-		toolPath := buildAppToolPath(home, os.Getenv("PATH"))
+		toolPath := buildAppToolPath(home, os.Getenv("PATH"), bundledRuntimeDir(*root))
 		if err := os.Setenv("PATH", toolPath); err != nil {
 			log.Fatal(err)
 		}
@@ -428,7 +434,7 @@ func main() {
 	} else if *root == "" {
 		*root = "."
 	}
-	if err := run(*root, *profile, *node, channel, *smoke, useNativePlayer); err != nil {
+	if err := run(*root, *profile, *node, channel, *smoke, useNativePlayer, portable); err != nil {
 		var sharedErr sharedDatabaseError
 		var userErr launchUserError
 		if errors.As(err, &sharedErr) || (errors.As(err, &userErr) && !*smoke) {

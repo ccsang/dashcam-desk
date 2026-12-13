@@ -17,7 +17,7 @@ const run = (binary: string, args: string[]) =>
     execFile(
       binary,
       args,
-      { maxBuffer: 8 * 1024 * 1024 },
+      { maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       (error, _out, err) =>
         error ? reject(Error(err || error.message)) : resolve(),
     ),

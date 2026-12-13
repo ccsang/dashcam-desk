@@ -57,6 +57,7 @@ function invokeHelper(
   return new Promise((resolve, reject) => {
     const child = spawn(binaryPath, [], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
       ...(testCaFile ? { env: { ...process.env, MYGO_TEST_CA_FILE: testCaFile } } : {}),
     });
     const stdoutChunks: Buffer[] = [];

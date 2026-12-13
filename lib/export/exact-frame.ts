@@ -36,7 +36,7 @@ function sortedPacketKeyframes(data: Parameters<typeof packetFrameTimeline>[0], 
 }
 async function fastPacketTimeline(path: string, ffprobe = 'ffprobe', signal?: AbortSignal): Promise<FastMediaTimeline | null> {
   try {
-    const {stdout}=await probe(ffprobe,['-v','error','-select_streams','v:0','-show_packets','-show_streams','-show_format','-show_entries','format=format_name:stream=codec_name,field_order,start_time,nb_frames:packet=pts_time,flags','-of','json',path],{encoding:'utf8',maxBuffer:32*1024*1024,timeout:120_000,signal});
+    const {stdout}=await probe(ffprobe,['-v','error','-select_streams','v:0','-show_packets','-show_streams','-show_format','-show_entries','format=format_name:stream=codec_name,field_order,start_time,nb_frames:packet=pts_time,flags','-of','json',path],{encoding:'utf8',maxBuffer:32*1024*1024,timeout:120_000,signal,windowsHide:true});
     const parsed = JSON.parse(stdout) as Parameters<typeof packetFrameTimeline>[0];
     const frames = packetFrameTimeline(parsed);
     const keyframes = sortedPacketKeyframes(parsed, frames);
@@ -114,7 +114,7 @@ async function timeline(path: string, signal?: AbortSignal): Promise<FramePoint[
             'json',
             path,
           ],
-          { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 },
+          { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000, windowsHide: true },
           (error, stdout) => (error ? reject(error) : resolve(stdout)),
         ),
       );
@@ -194,7 +194,7 @@ async function decodeExactFrame(
         'image2pipe',
         'pipe:1',
       ],
-      { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, timeout: 120_000, signal },
+      { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, timeout: 120_000, signal, windowsHide: true },
       (error, stdout) =>
         error || !stdout.length
           ? reject(error ?? new Error('原片帧解码失败。'))

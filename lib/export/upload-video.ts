@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process';
 import {stat,rm} from 'node:fs/promises';
 import {join} from 'node:path';
+import {parseMp4Metadata} from '../media/mp4-metadata.ts';
 import {planUpload, type RequiredUploadRange} from './upload-plan.ts';
 import {assessUploadQuality} from './upload-quality.ts';
 import {hasConstantFrameRate} from './exact-frame.ts';
@@ -8,7 +9,7 @@ import {videoKeyframes} from './range-info.ts';
 import {formatVideoLimitMb, MAX_ALLOWED_VIDEO_BUDGET_BYTES, UPLOAD_TARGET_BYTES} from './upload-budget.ts';
 
 function run(binary:string,args:string[]):Promise<string> {
-  return new Promise((resolve,reject)=>execFile(binary,args,{encoding:'utf8',maxBuffer:4*1024*1024},(error,stdout,stderr)=>{
+  return new Promise((resolve,reject)=>execFile(binary,args,{encoding:'utf8',maxBuffer:4*1024*1024,windowsHide:true},(error,stdout,stderr)=>{
     if(error)reject(new Error(stderr.trim()||error.message));else resolve(stdout);
   }));
 }
@@ -17,6 +18,13 @@ export interface UploadMedia {
   videoBitrate:number|null;audioBitrate:number|null;audioCodec:string|null;hasAudio:boolean;
 }
 export async function probeUpload(path:string):Promise<UploadMedia> {
+  const mp4=await parseMp4Metadata(path);
+  if(mp4?.video&&mp4.video.width>0&&mp4.video.height>0&&mp4.video.frameRate>0&&mp4.durationSeconds!==null&&Number.isFinite(mp4.durationSeconds)&&mp4.durationSeconds>0) {
+    return {
+      codec:mp4.video.codec,width:mp4.video.width,height:mp4.video.height,frameRate:mp4.video.frameRate,durationSeconds:mp4.durationSeconds,
+      videoBitrate:mp4.video.bitrate,audioBitrate:mp4.audio?.bitrate??null,audioCodec:mp4.audio?.codec??null,hasAudio:Boolean(mp4.audio),
+    };
+  }
   const data=JSON.parse(await run('ffprobe',['-v','error','-show_streams','-show_format','-of','json',path])) as {
     streams:Array<{codec_type:string;codec_name:string;width?:number;height?:number;avg_frame_rate?:string;bit_rate?:string}>;
     format:{duration:string};
@@ -110,7 +118,8 @@ async function encodeUploadVideo(ffmpeg:string,source:string,destination:string,
     for(let attempt=1;attempt<=3;attempt++) {
       if(bitrate<plan.minimumVideoBitrate)throw new Error('视频时长过长，当前大小预算不足以保留清晰画面。请缩短上下文。');
       const videoArgs=['-map','0:v:0','-c:v',codec==='hevc'?'libx265':'libx264','-preset','veryfast','-b:v',String(bitrate),'-vf',`fps=${targetFps}:start_time=0,scale=-2:${height}:force_original_aspect_ratio=decrease`,'-r',String(targetFps),'-pix_fmt','yuv420p','-passlogfile',passLog];
-      if(codec==='h264')await run(ffmpeg,[...common,...videoArgs,'-pass','1','-an','-f','mp4','/dev/null']);
+      const nullSink=process.platform==='win32'?'NUL':'/dev/null';
+      if(codec==='h264')await run(ffmpeg,[...common,...videoArgs,'-pass','1','-an','-f','mp4',nullSink]);
       await run(ffmpeg,[...common,...videoArgs,...(codec==='h264'?['-pass','2']:['-x265-params','log-level=error']),...audioArgs,...(codec==='hevc'?['-tag:v','hvc1']:[]),'-movflags','+faststart',destination]);
       const size=(await stat(destination)).size;
       if(withinVideoLimit(size,targetBytes,hardLimitBytes))return {...await verify(),...plan,targetBytes,encodingMode:codec==='h264'?'two-pass-h264':'target-bitrate-hevc',attempts:attempt};

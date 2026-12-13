@@ -93,7 +93,22 @@ func newestNodeVersionBinDirs(versionsDir, subPath string) []string {
 	return dirs
 }
 
-func buildAppToolPath(home, inheritedPath string) string {
+func bundledRuntimeDir(root string) string {
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, "runtime")
+}
+
+func isPortableBundle(app string) bool {
+	if app == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(app, "portable.flag"))
+	return err == nil && !info.IsDir()
+}
+
+func buildAppToolPath(home, inheritedPath string, extraDirs ...string) string {
 	var parts []string
 	seen := make(map[string]struct{})
 	add := func(dir string) {
@@ -106,6 +121,11 @@ func buildAppToolPath(home, inheritedPath string) string {
 		}
 		seen[clean] = struct{}{}
 		parts = append(parts, clean)
+	}
+	for _, dir := range extraDirs {
+		if isDirectory(dir) {
+			add(dir)
+		}
 	}
 	for _, dir := range defaultToolPathDirs(home) {
 		add(dir)

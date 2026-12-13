@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { parseMp4Metadata } from './mp4-metadata.ts';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -146,6 +147,18 @@ export async function probeVideo(
       rawCreationTime: null,
       warnings: ['Video path is empty'],
     };
+  }
+
+  if (!options.runner && (!options.binaryPath || options.binaryPath === 'ffprobe')) {
+    const mp4 = await parseMp4Metadata(filePath);
+    if (mp4 && mp4.durationMs !== null) {
+      return {
+        durationMs: mp4.durationMs,
+        createdAt: mp4.createdAt,
+        rawCreationTime: mp4.rawCreationTime,
+        warnings: [],
+      };
+    }
   }
 
   const args = [

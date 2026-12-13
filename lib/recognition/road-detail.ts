@@ -10,7 +10,7 @@ export async function roadDetail(jpeg:Buffer, centerX=.5):Promise<Buffer>{
  try{
   const source=join(directory,'source.jpg'),output=join(directory,'road.jpg');
   await writeFile(source,jpeg);
-  await new Promise<void>((done,reject)=>execFile('ffmpeg',['-hide_banner','-loglevel','error','-y','-i',source,'-vf',`crop=floor(iw*0.5/2)*2:floor(ih*0.34/2)*2:floor(iw*${left}/2)*2:floor(ih*0.58/2)*2`,'-frames:v','1','-q:v','2',output],{timeout:20000},error=>error?reject(Error('道路细节提取失败。')):done()));
+  await new Promise<void>((done,reject)=>execFile('ffmpeg',['-hide_banner','-loglevel','error','-y','-i',source,'-vf',`crop=floor(iw*0.5/2)*2:floor(ih*0.34/2)*2:floor(iw*${left}/2)*2:floor(ih*0.58/2)*2`,'-frames:v','1','-q:v','2',output],{timeout:20000,windowsHide:true},error=>error?reject(Error('道路细节提取失败。')):done()));
   return await readFile(output);
  }finally{await rm(directory,{recursive:true,force:true});}
 }

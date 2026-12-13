@@ -175,7 +175,7 @@ async function validateImage(path: string, mimeType: SubmissionImageMimeType): P
         '-v', 'error', '-xerror', '-max_pixels', String(MAX_SUBMISSION_IMAGE_PIXELS),
         '-i', path, '-frames:v', '1', '-f', 'null', '-',
       ],
-      { encoding: 'utf8', timeout: 5_000, maxBuffer: 64 * 1024 },
+      { encoding: 'utf8', timeout: 5_000, maxBuffer: 64 * 1024, windowsHide: true },
       error => {
         if (!error) {
           resolveDecode();

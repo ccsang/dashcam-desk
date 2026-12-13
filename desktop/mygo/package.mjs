@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,16 +9,40 @@ import { parseSigningIdentities } from '../../scripts/desktop-signing.mjs';
 import { resolveBundleVersion, resolveSigningMode } from './package-options.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const usage = '用法（macOS）：node desktop/mygo/package.mjs [--production [--allow-adhoc] [--shared-database 旧数据库绝对路径] [--plate-data 车牌识别数据目录绝对路径]] [输出目录]';
-const { values: { production, 'allow-adhoc': allowAdhoc, 'shared-database': sharedDatabase, 'plate-data': plateData }, positionals } = parseArgs({
+const usage = '用法（macOS）：node desktop/mygo/package.mjs [--production [--allow-adhoc] [--shared-database 旧数据库绝对路径] [--plate-data 车牌识别数据目录绝对路径]] [--bundle-node path] [--bundle-ffmpeg path] [输出目录]';
+const {
+  values: {
+    production,
+    'allow-adhoc': allowAdhoc,
+    'shared-database': sharedDatabase,
+    'plate-data': plateData,
+    'bundle-node': bundleNodeArg,
+    'bundle-ffmpeg': bundleFfmpegArg,
+  },
+  positionals,
+} = parseArgs({
   options: {
     production: { type: 'boolean', default: false },
     'allow-adhoc': { type: 'boolean', default: false },
     'shared-database': { type: 'string' },
     'plate-data': { type: 'string' },
+    'bundle-node': { type: 'string' },
+    'bundle-ffmpeg': { type: 'string' },
   },
   allowPositionals: true,
 });
+
+async function resolveOptionalBinary(cliValue, envName, label) {
+  const raw = cliValue?.trim() || process.env[envName]?.trim();
+  if (!raw) return null;
+  const resolved = await realpath(resolve(raw)).catch(() => resolve(raw));
+  const info = await stat(resolved).catch(() => null);
+  if (!info || !info.isFile()) {
+    throw Error(`${label} 文件不存在：${resolved}`);
+  }
+  await access(resolved, constants.X_OK);
+  return resolved;
+}
 if (process.platform !== 'darwin' || positionals.length > 1) throw Error(usage);
 if (allowAdhoc && !production) throw Error('--allow-adhoc 仅适用于 --production。');
 
@@ -72,13 +96,14 @@ function findProductionSigning(requested) {
   return selected;
 }
 
-function sign(path) {
+function sign(path, entitlementsPath) {
   const options = productionSigning ? [
     '--options', 'runtime',
     productionSigning.name.startsWith('Developer ID Application:') ? '--timestamp' : '--timestamp=none',
   ] : [];
+  const entitlements = entitlementsPath ? ['--entitlements', entitlementsPath] : [];
   try {
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', signingIdentity, ...options, path], { stdio: 'pipe' });
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', signingIdentity, ...options, ...entitlements, path], { stdio: 'pipe' });
   } catch (cause) {
     throw Error(production
       ? `MyGo 正式版签名失败，请检查签名证书、钥匙串权限和时间戳服务：${path}`
@@ -190,6 +215,25 @@ async function packageApp(output) {
       await cp(join(root, entry), target, { recursive: true });
     }
     const nativeBindings = await copyServerDependencies(join(resources, 'dist/local/node_modules'));
+    const bundledNodeSrc = await resolveOptionalBinary(bundleNodeArg, 'ACCIDANT_BUNDLE_NODE', '内嵌 Node.js');
+    const bundledFfmpegSrc = await resolveOptionalBinary(bundleFfmpegArg, 'ACCIDANT_BUNDLE_FFMPEG', '内嵌 FFmpeg');
+    let bundledNodeDest = null;
+    let bundledFfmpegDest = null;
+    if (bundledNodeSrc || bundledFfmpegSrc) {
+      const runtimeDir = join(resources, 'runtime');
+      await mkdir(runtimeDir, { recursive: true });
+      if (bundledNodeSrc) {
+        bundledNodeDest = join(runtimeDir, 'node');
+        await copyFile(bundledNodeSrc, bundledNodeDest);
+        await chmod(bundledNodeDest, 0o755);
+      }
+      if (bundledFfmpegSrc) {
+        bundledFfmpegDest = join(runtimeDir, 'ffmpeg');
+        await copyFile(bundledFfmpegSrc, bundledFfmpegDest);
+        await chmod(bundledFfmpegDest, 0o755);
+      }
+    }
+    await cp(join(root, 'THIRD_PARTY_NOTICES.txt'), join(resources, 'THIRD_PARTY_NOTICES.txt'));
     await cp(join(root, 'desktop/mygo/assets/app-icon.icns'), join(resources, 'app-icon.icns'));
     await writeFile(join(resources, 'package.json'), '{"type":"module"}\n');
     const { version: packageVersion } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
@@ -219,6 +263,8 @@ async function packageApp(output) {
       stdio: 'inherit',
     });
     for (const binding of nativeBindings) sign(binding);
+    if (bundledNodeDest) sign(bundledNodeDest, join(root, 'desktop/mygo/entitlements-node.plist'));
+    if (bundledFfmpegDest) sign(bundledFfmpegDest);
     sign(app);
     const requirement = productionSigning ? [
       '--test-requirement', `=identifier "${bundleId}" and certificate leaf = H"${signingIdentity}"`,

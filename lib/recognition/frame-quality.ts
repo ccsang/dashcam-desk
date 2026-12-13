@@ -12,7 +12,7 @@ export function measurePixels(pixels:Uint8Array,width:number,height:number) {
  return {...blurRisk(pixels,width,height),sharpness:Math.max(0,squares/count-(sum/count)**2),exposure:1-clipped/pixels.length};
 }
 export async function measureFrame(path:string) {
- const pixels=await new Promise<Buffer>((resolve,reject)=>execFile('ffmpeg',['-v','error','-i',path,'-vf','scale=320:180,format=gray','-frames:v','1','-f','rawvideo','pipe:1'],{encoding:'buffer',maxBuffer:100_000,timeout:30_000},(error,stdout)=>error?reject(error):resolve(stdout)));
+ const pixels=await new Promise<Buffer>((resolve,reject)=>execFile('ffmpeg',['-v','error','-i',path,'-vf','scale=320:180,format=gray','-frames:v','1','-f','rawvideo','pipe:1'],{encoding:'buffer',maxBuffer:100_000,timeout:30_000,windowsHide:true},(error,stdout)=>error?reject(error):resolve(stdout)));
  return measurePixels(pixels,320,180);
 }
 export function scoreFrame(offsetSeconds:number,quality:{sharpness:number;exposure:number;blurRisk?:number|null;blurMethod?:string},plateConfidence:number):FrameQuality {

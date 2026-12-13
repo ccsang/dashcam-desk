@@ -4,6 +4,7 @@ import type { GeoPoint } from './types.ts';
 const JPEG_SOI = 0xffd8;
 const APP1_MARKER = 0xe1;
 const EXIF_PREAMBLE = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00] as const;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const DEFAULT_MAX_SCAN_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_IFD_ENTRIES = 256;
 
@@ -21,6 +22,8 @@ const GPS_LONGITUDE_REF = 0x0003;
 const GPS_LONGITUDE = 0x0004;
 const GPS_ALTITUDE_REF = 0x0005;
 const GPS_ALTITUDE = 0x0006;
+const GPS_TIME_STAMP = 0x0007;
+const GPS_DATE_STAMP = 0x001d;
 
 export interface ExifReadOptions extends TimestampParseOptions {
   /** Stop looking for APP1 after this many bytes. */
@@ -32,7 +35,12 @@ export interface ExifReadOptions extends TimestampParseOptions {
 export interface JpegExifMetadata {
   readonly capturedAt: Date | null;
   readonly dateTimeOriginal: string | null;
+  readonly createDate: string | null;
   readonly gps: GeoPoint | null;
+  readonly gpsLatitudeRef: 'N' | 'S' | null;
+  readonly gpsLongitudeRef: 'E' | 'W' | null;
+  readonly gpsDateStamp: string | null;
+  readonly gpsTimeStamp: string | null;
   /** Non-fatal problems encountered while reading metadata. */
   readonly warnings: readonly string[];
 }
@@ -58,7 +66,12 @@ function emptyMetadata(warnings: readonly string[] = []): JpegExifMetadata {
   return {
     capturedAt: null,
     dateTimeOriginal: null,
+    createDate: null,
     gps: null,
+    gpsLatitudeRef: null,
+    gpsLongitudeRef: null,
+    gpsDateStamp: null,
+    gpsTimeStamp: null,
     warnings,
   };
 }
@@ -298,9 +311,9 @@ function coordinate(
     degrees < 0 ||
     degrees > maximum ||
     minutes < 0 ||
-    minutes >= 60 ||
+    minutes > 60 ||
     seconds < 0 ||
-    seconds >= 60 ||
+    seconds > 60 ||
     (degrees === maximum && (minutes !== 0 || seconds !== 0))
   ) {
     return null;
@@ -310,11 +323,62 @@ function coordinate(
   return ref === negativeRef ? -decimal : decimal;
 }
 
-function gpsPoint(
+function formatGpsTimeStamp(
+  reader: TiffReader,
+  entries: ReadonlyMap<number, TiffEntry>,
+): string | null {
+  const entry = entries.get(GPS_TIME_STAMP);
+  if (!entry) return null;
+  const values = reader.rationals(entry, 3);
+  if (!values || values.length !== 3) return null;
+  const [hours, minutes, seconds] = values;
+  if (
+    hours < 0 ||
+    hours >= 24 ||
+    minutes < 0 ||
+    minutes >= 60 ||
+    seconds < 0 ||
+    seconds >= 60
+  ) {
+    return null;
+  }
+  const hh = Math.trunc(hours).toString().padStart(2, '0');
+  const mm = Math.trunc(minutes).toString().padStart(2, '0');
+  const ss = Math.trunc(seconds).toString().padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+interface GpsDetails {
+  readonly gps: GeoPoint | null;
+  readonly gpsLatitudeRef: 'N' | 'S' | null;
+  readonly gpsLongitudeRef: 'E' | 'W' | null;
+  readonly gpsDateStamp: string | null;
+  readonly gpsTimeStamp: string | null;
+}
+
+function gpsDetails(
   reader: TiffReader,
   entries: ReadonlyMap<number, TiffEntry> | null,
-): GeoPoint | null {
-  if (!entries) return null;
+): GpsDetails {
+  if (!entries) {
+    return {
+      gps: null,
+      gpsLatitudeRef: null,
+      gpsLongitudeRef: null,
+      gpsDateStamp: null,
+      gpsTimeStamp: null,
+    };
+  }
+
+  const latRefEntry = entries.get(GPS_LATITUDE_REF);
+  const rawLatRef = latRefEntry ? reader.ascii(latRefEntry, 4)?.toUpperCase() : null;
+  const gpsLatitudeRef = rawLatRef === 'N' || rawLatRef === 'S' ? rawLatRef : null;
+  const lonRefEntry = entries.get(GPS_LONGITUDE_REF);
+  const rawLonRef = lonRefEntry ? reader.ascii(lonRefEntry, 4)?.toUpperCase() : null;
+  const gpsLongitudeRef = rawLonRef === 'E' || rawLonRef === 'W' ? rawLonRef : null;
+  const dateStampEntry = entries.get(GPS_DATE_STAMP);
+  const gpsDateStamp = dateStampEntry ? reader.ascii(dateStampEntry, 32) : null;
+  const gpsTimeStamp = formatGpsTimeStamp(reader, entries);
 
   const latitude = coordinate(
     reader,
@@ -334,7 +398,15 @@ function gpsPoint(
     'W',
     180,
   );
-  if (latitude === null || longitude === null) return null;
+  if (latitude === null || longitude === null) {
+    return {
+      gps: null,
+      gpsLatitudeRef,
+      gpsLongitudeRef,
+      gpsDateStamp,
+      gpsTimeStamp,
+    };
+  }
 
   const altitudeEntry = entries.get(GPS_ALTITUDE);
   const altitudeValues = altitudeEntry
@@ -344,13 +416,20 @@ function gpsPoint(
   const altitudeRef = altitudeRefEntry ? reader.unsigned(altitudeRefEntry) : 0;
   const altitude = altitudeValues?.[0];
 
-  return altitude === undefined
-    ? { latitude, longitude }
-    : {
-        latitude,
-        longitude,
-        altitudeMeters: altitudeRef === 1 ? -altitude : altitude,
-      };
+  return {
+    gps:
+      altitude === undefined
+        ? { latitude, longitude }
+        : {
+            latitude,
+            longitude,
+            altitudeMeters: altitudeRef === 1 ? -altitude : altitude,
+          },
+    gpsLatitudeRef,
+    gpsLongitudeRef,
+    gpsDateStamp,
+    gpsTimeStamp,
+  };
 }
 
 function readTiffExif(
@@ -390,6 +469,11 @@ function readTiffExif(
     ? reader.ascii(selectedDateEntry, 64)
     : null;
   const originalValue = originalEntry ? reader.ascii(originalEntry, 64) : null;
+  const createDate = digitizedEntry
+    ? reader.ascii(digitizedEntry, 64)
+    : fallbackEntry
+      ? reader.ascii(fallbackEntry, 64)
+      : null;
   const offsetEntry = exifIfd?.get(TAG_OFFSET_TIME_ORIGINAL);
   const offsetValue = offsetEntry ? reader.ascii(offsetEntry, 16) : null;
   const subsecondEntry = exifIfd?.get(TAG_SUBSEC_TIME_ORIGINAL);
@@ -404,6 +488,7 @@ function readTiffExif(
   const gpsIfdPointer = ifd0.get(TAG_GPS_IFD);
   const gpsIfdOffset = gpsIfdPointer ? reader.unsigned(gpsIfdPointer) : null;
   const gpsIfd = gpsIfdOffset === null ? null : reader.ifd(gpsIfdOffset);
+  const gps = gpsDetails(reader, gpsIfd);
 
   const capturedAt = dateWithSubseconds
     ? parseExifDateTime(dateWithSubseconds, {
@@ -417,7 +502,12 @@ function readTiffExif(
   return {
     capturedAt,
     dateTimeOriginal: originalValue,
-    gps: gpsPoint(reader, gpsIfd),
+    createDate,
+    gps: gps.gps,
+    gpsLatitudeRef: gps.gpsLatitudeRef,
+    gpsLongitudeRef: gps.gpsLongitudeRef,
+    gpsDateStamp: gps.gpsDateStamp,
+    gpsTimeStamp: gps.gpsTimeStamp,
     warnings,
   };
 }
@@ -446,6 +536,60 @@ export function readJpegExif(
     return readTiffExif(bytes, bounds.start, bounds.end, options);
   } catch {
     return emptyMetadata(['EXIF metadata could not be decoded']);
+  }
+}
+
+/**
+ * Read bounded PNG eXIf chunk metadata without invoking external tools.
+ */
+export function readPngExif(
+  input: ArrayBuffer | ArrayBufferView,
+  options: ExifReadOptions = {},
+): JpegExifMetadata {
+  try {
+    const bytes = inputBytes(input);
+    if (
+      bytes.byteLength < 8 ||
+      !PNG_SIGNATURE.every((value, index) => bytes[index] === value)
+    ) {
+      return emptyMetadata(['Input is not a PNG file']);
+    }
+
+    const requestedLimit = options.maxScanBytes ?? DEFAULT_MAX_SCAN_BYTES;
+    const scanEnd = Number.isFinite(requestedLimit)
+      ? Math.max(8, Math.min(Math.trunc(requestedLimit), bytes.byteLength))
+      : bytes.byteLength;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let cursor = 8;
+
+    while (cursor + 12 <= scanEnd) {
+      const length = view.getUint32(cursor, false);
+      const chunkType = String.fromCharCode(
+        bytes[cursor + 4],
+        bytes[cursor + 5],
+        bytes[cursor + 6],
+        bytes[cursor + 7],
+      );
+      const dataStart = cursor + 8;
+      const dataEnd = dataStart + length;
+      const nextCursor = dataEnd + 4;
+      if (length > 0x7fffffff || nextCursor > bytes.byteLength || nextCursor > scanEnd) break;
+
+      if (chunkType === 'eXIf') {
+        const hasPreamble =
+          length >= EXIF_PREAMBLE.length &&
+          EXIF_PREAMBLE.every((value, index) => bytes[dataStart + index] === value);
+        const tiffStart = hasPreamble ? dataStart + EXIF_PREAMBLE.length : dataStart;
+        if (tiffStart >= dataEnd) return emptyMetadata();
+        return readTiffExif(bytes, tiffStart, dataEnd, options);
+      }
+      if (chunkType === 'IEND') break;
+      cursor = nextCursor;
+    }
+
+    return emptyMetadata();
+  } catch {
+    return emptyMetadata(['PNG EXIF metadata could not be decoded']);
   }
 }
 

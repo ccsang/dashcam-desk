@@ -50,6 +50,35 @@ export async function regionFrameOffset(
   return actual;
 }
 
+function jpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) return null;
+    const marker = bytes[offset];
+    offset += 1;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > bytes.length) return null;
+    const length = bytes[offset] * 256 + bytes[offset + 1];
+    if (length < 2 || offset + length > bytes.length) return null;
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+    if (isSof && length >= 7) {
+      const height = bytes[offset + 3] * 256 + bytes[offset + 4];
+      const width = bytes[offset + 5] * 256 + bytes[offset + 6];
+      if (width > 0 && height > 0) return { width, height };
+    }
+    offset += length;
+  }
+  return null;
+}
+
 /** A local, user-directed read of one real frame; it never changes formal evidence. */
 export async function recognizePlateRegion(
   video: RegionVideo,
@@ -82,23 +111,28 @@ export async function recognizePlateRegion(
       frameTime: new Date(Date.parse(video.startTime) + frame.offsetSeconds * 1000).toISOString(),
     }));
     const coordinator = options.coordinator ?? new PlateRecognitionCoordinator(legacyRecognizers(options.recognize));
-    const { stdout } = await run(
-      'ffprobe',
-      [
-        '-v',
-        'error',
-        '-show_entries',
-        'stream=width,height',
-        '-of',
-        'json',
-        original,
-      ],
-      { signal, timeout: 15000, windowsHide: true },
-    );
-    const dimensions = JSON.parse(stdout).streams[0] as {
-      width: number;
-      height: number;
-    };
+    const dimensions =
+      jpegDimensions(frame.jpeg) ??
+      (JSON.parse(
+        (
+          await run(
+            'ffprobe',
+            [
+              '-v',
+              'error',
+              '-show_entries',
+              'stream=width,height',
+              '-of',
+              'json',
+              original,
+            ],
+            { signal, timeout: 15000, windowsHide: true },
+          )
+        ).stdout,
+      ).streams[0] as {
+        width: number;
+        height: number;
+      });
     async function cropFrame(box: NormalizedBox, name: string) {
       const x = Math.min(dimensions.width - 2, Math.floor(box.x * dimensions.width));
       const y = Math.min(dimensions.height - 2, Math.floor(box.y * dimensions.height));

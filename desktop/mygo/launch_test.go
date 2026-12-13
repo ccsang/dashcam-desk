@@ -93,3 +93,22 @@ func TestResolveMissingNodeReturnsLaunchUserError(t *testing.T) {
 		t.Fatalf("unexpected message: %s", err.Error())
 	}
 }
+
+func TestBundledRuntimePrecedesSystemPath(t *testing.T) {
+	home := t.TempDir()
+	resources := t.TempDir()
+	runtimeNode := filepath.Join(bundledRuntimeDir(resources), "node")
+	systemDir := t.TempDir()
+	systemNode := filepath.Join(systemDir, "node")
+	makeExecFile(t, runtimeNode)
+	makeExecFile(t, systemNode)
+
+	toolPath := buildAppToolPath(home, systemDir, bundledRuntimeDir(resources))
+	resolved, err := resolveNodeExecutable("node", toolPath)
+	if err != nil {
+		t.Fatalf("resolveNodeExecutable failed: %v", err)
+	}
+	if resolved != runtimeNode {
+		t.Fatalf("expected bundled runtime %s, got %s", runtimeNode, resolved)
+	}
+}

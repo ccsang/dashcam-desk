@@ -93,7 +93,7 @@ function gray(
         'rawvideo',
         'pipe:1',
       ],
-      { encoding: 'buffer', maxBuffer: width * height + 1024, timeout: 30_000 },
+      { encoding: 'buffer', maxBuffer: width * height + 1024, timeout: 30_000, windowsHide: true },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
     child.stdin?.on('error', () => {});
@@ -138,7 +138,7 @@ async function normalizedReferencesGray(
         'rawvideo',
         'pipe:1',
       ],
-      { encoding: 'buffer', maxBuffer: unique.length * frameBytes + 4096, timeout: 120_000 },
+      { encoding: 'buffer', maxBuffer: unique.length * frameBytes + 4096, timeout: 120_000, windowsHide: true },
       (error, stdout) =>
         error || stdout.length !== unique.length * frameBytes
           ? reject(error ?? new Error('无法生成帧率转换参考画面。'))

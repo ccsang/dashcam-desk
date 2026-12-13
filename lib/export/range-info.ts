@@ -42,7 +42,7 @@ export async function videoKeyframes(
         'json',
         path,
       ],
-      { maxBuffer: 8 * 1024 * 1024, timeout: 120000, signal },
+      { maxBuffer: 8 * 1024 * 1024, timeout: 120000, signal, windowsHide: true },
       (err, out) => (err ? reject(err) : resolve(out)),
     ),
   );

@@ -56,15 +56,23 @@ Inspect officially signed packages and submit license applications online at [ht
 
 ## Installation & Running
 
-### Prerequisites
+### Prebuilt Desktop Releases (Recommended)
+
+Download the installer or portable archive from [GitHub Releases](https://github.com/ccsang/dashcam-desk/releases):
+
+- **macOS (`darwin-arm64` / `darwin-amd64`)** and **Windows (`win32-amd64`)** release packages bundle the required **Node.js** runtime and a minimal static **FFmpeg** binary, and use built-in EXIF/MP4 metadata parsers — **no manual Node.js, FFmpeg, FFprobe, or ExifTool installation is needed**.
+- The Windows NSIS installer defaults to `D:\Dashcam Desk` when a writable `D:` drive is present (or lets you pick any drive), and the `-portable.zip` stores data and exports in a sibling folder without filling `C:`.
+- License plate OCR on macOS works out of the box via Apple Vision; on Windows it is optional (manual input or installable via plugins).
+
+### Source Development Prerequisites
 
 - **macOS** or **Windows (x64)** desktop client (`desktop/mygo`), with macOS additionally supporting Apple Vision OCR and Apple CoreLocation reverse geocoding.
 - **Node.js** `>= 22.19.0` + **pnpm** (`11.x`)
 - **Go** `>= 1.27` (for building and running `desktop/mygo`)
-- **Media CLI tools**:
-  - macOS: `brew install ffmpeg exiftool`
-  - Windows: `winget install OpenJS.NodeJS.LTS Gyan.FFmpeg OliverBetz.ExifTool`
-- *(Optional)* Dedicated Python `3.12` environment for HyperLPR3 plate OCR:
+- **FFmpeg** (only needed when developing directly from source without bundled release binaries):
+  - macOS: `brew install ffmpeg`
+  - Windows: `winget install Gyan.FFmpeg`
+- *(Optional)* Dedicated Python `3.12` environment for local HyperLPR3 plate OCR (release users can use optional recognition plugins instead):
   ```sh
   python3.12 -m venv .data/hyperlpr-venv
   .data/hyperlpr-venv/bin/python -m pip install -r requirements-plate.txt

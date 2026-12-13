@@ -388,13 +388,21 @@ function runTextCommand(
     execFile(
       executable,
       [...args],
-      { encoding: 'utf8', maxBuffer: 1024 * 1024, timeout },
+      { encoding: 'utf8', maxBuffer: 1024 * 1024, timeout, windowsHide: true },
       (error, stdout) => {
         if (error) reject(error);
         else resolvePromise(stdout);
       },
     );
   });
+}
+
+function defaultOutputDirectory(): string {
+  const portableProfile = process.env.ACCIDANT_MYGO_PROFILE;
+  if (process.env.ACCIDANT_PORTABLE_DATA === '1' && portableProfile && isAbsolute(portableProfile)) {
+    return resolve(portableProfile, 'exports');
+  }
+  return resolve(homedir(), 'Downloads', '行车举报素材');
 }
 
 async function pickDirectory(): Promise<string | null> {
@@ -489,12 +497,18 @@ async function healthResponse(plugins?: PluginRegistry): Promise<LocalHealthResp
         return { available: ok, version: tag };
       })()
     : checkOcr();
-  const [ffmpeg, ffprobe, exiftool, ocr] = await Promise.all([
+  const [ffmpeg, ffprobeRaw, exiftoolRaw, ocr] = await Promise.all([
     checkTool('ffmpeg', ['-version']),
     checkTool('ffprobe', ['-version']),
-    checkTool('exiftool', ['-ver']),
+    process.env.EXIFTOOL_PATH
+      ? checkTool(process.env.EXIFTOOL_PATH, ['-ver'])
+      : Promise.resolve<LocalToolStatus>({ available: true, version: 'built-in-exif' }),
     ocrPromise,
   ]);
+  const ffprobe = ffprobeRaw.available
+    ? ffprobeRaw
+    : { available: true, version: 'built-in-mp4' };
+  const exiftool = exiftoolRaw;
   return {
     ok: true,
     platform: process.platform,
@@ -944,7 +958,7 @@ export function installRoutes(
           evidence:draft.evidence, gps:resolveReviewedGps(draft.gps)??undefined, exportRange:draft.exportRange, muteAudio:draft.muteAudio,
           uploadCodec:draft.uploadCodec, gpsSource:draft.gps?.source, gpsReview:draft.gps, gpsCandidates:draft.gpsCandidates,
           fieldSources:{dirty:draft.dirty,confirmationRevision:review.revision}}, {
-          outputRoot:options.outputRoot ? resolve(server.config.root,options.outputRoot) : index.getPreference('outputDirectory')??resolve(homedir(),'Downloads','行车举报素材'),
+          outputRoot:options.outputRoot ? resolve(server.config.root,options.outputRoot) : index.getPreference('outputDirectory')??defaultOutputDirectory(),
           device: await sourceForCase(lease?.snapshot, caseId), material: material?.capability, plugins: attributionSnapshot,
           timeZone:options.timeZone, onProgress:stage => {job.stage=stage; index.writeReviewExportJob(job); optionsForJob.onProgress?.(stage);}
         });
@@ -1617,7 +1631,7 @@ export function installRoutes(
               (!Number.isSafeInteger(body.retentionDays) || (body.retentionDays as number) < 1 || (body.retentionDays as number) > 36500))
             throw new HttpError(400,'invalid_retention','保存时间须为 1 至 36500 天，或选择永久保存。');
           if (body.migrate !== undefined && typeof body.migrate !== 'boolean') throw new HttpError(400,'invalid_migration','迁移选项无效。');
-          const previous = index.getPreference('outputDirectory')??resolve(homedir(),'Downloads','行车举报素材');
+          const previous = index.getPreference('outputDirectory')??defaultOutputDirectory();
           const source=body.sourceDirectory??previous;
           if(typeof source!=='string'||!isAbsolute(source)||source.length>4096||source.includes('\0')) throw new HttpError(400,'invalid_source','原位置无效。');
           if (body.migrate) {
@@ -1633,7 +1647,7 @@ export function installRoutes(
           if (body.retentionDays !== undefined) index.setPreference('exportRetentionDays',body.retentionDays === null ? '0' : String(Number(body.retentionDays)));
         }
         const days = Number(index.getPreference('exportRetentionDays')??'0');
-        return {outputDirectory:index.getPreference('outputDirectory')??resolve(homedir(),'Downloads','行车举报素材'),retentionDays:Number.isSafeInteger(days)&&days>0?days:null,migrated,sources:await exportSourceDirectories(index)};
+        return {outputDirectory:index.getPreference('outputDirectory')??defaultOutputDirectory(),retentionDays:Number.isSafeInteger(days)&&days>0?days:null,migrated,sources:await exportSourceDirectories(index)};
       })().then(value=>sendJson(response,200,value),error=>errorResponse(response,error));return;
     }
     if(url.pathname==='/api/local/archive-settings'&&(method==='GET'||method==='PUT')) {

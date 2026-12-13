@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const ffmpeg = process.argv[2] || 'ffmpeg';
+const root = mkdtempSync(join(tmpdir(), 'verify-min-ffmpeg-'));
+const nullSink = process.platform === 'win32' ? 'NUL' : '/dev/null';
+
+function run(args, input) {
+  return execFileSync(ffmpeg, args, {
+    encoding: 'buffer',
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
+    ...(input ? { input } : {}),
+  });
+}
+
+try {
+  const version = run(['-version']).toString('utf8').split(/\r?\n/)[0];
+  console.log('FFmpeg:', version);
+
+  // 1. lavfi synthetic H.264 + PCM->AAC MP4
+  const h264Mp4 = join(root, 'h264.mp4');
+  const silenceBuf = Buffer.alloc(44100 * 2 * 2 * 2); // 2s stereo 44.1kHz s16le
+  run(['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=2', '-f', 's16le', '-ar', '44100', '-ac', '2', '-i', 'pipe:0', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '64k', '-shortest', h264Mp4], silenceBuf);
+  assert.ok(statSync(h264Mp4).size > 1000);
+
+  // 2. Exact JPEG pipe output + crop + scale + gray rawvideo
+  const frameJpg = run([
+    '-v',
+    'error',
+    '-ss',
+    '0.5',
+    '-i',
+    h264Mp4,
+    '-frames:v',
+    '1',
+    '-q:v',
+    '2',
+    '-f',
+    'image2pipe',
+    'pipe:1',
+  ]);
+  assert.equal(frameJpg[0], 0xff);
+  assert.equal(frameJpg[1], 0xd8);
+
+  const grayRaw = run([
+    '-v',
+    'error',
+    '-i',
+    h264Mp4,
+    '-vf',
+    'crop=iw/2:ih/2:0:0,scale=320:180,format=gray',
+    '-frames:v',
+    '1',
+    '-f',
+    'rawvideo',
+    'pipe:1',
+  ]);
+  assert.equal(grayRaw.length, 320 * 180);
+
+  // 3. Stream copy + faststart
+  const copiedMp4 = join(root, 'copy.mp4');
+  run([
+    '-v',
+    'error',
+    '-y',
+    '-ss',
+    '0.0',
+    '-i',
+    h264Mp4,
+    '-t',
+    '1.0',
+    '-map',
+    '0:v:0',
+    '-c:v',
+    'copy',
+    '-an',
+    '-movflags',
+    '+faststart',
+    copiedMp4,
+  ]);
+  assert.ok(statSync(copiedMp4).size > 500);
+
+  // 4. Two-pass H.264 encode (with Windows NUL / Unix /dev/null)
+  const twoPassMp4 = join(root, 'twopass.mp4');
+  const passLog = join(root, 'pass');
+  const twoPassArgs = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-i',
+    h264Mp4,
+    '-map',
+    '0:v:0',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-b:v',
+    '400k',
+    '-vf',
+    'fps=30:start_time=0,scale=-2:180:force_original_aspect_ratio=decrease',
+    '-r',
+    '30',
+    '-pix_fmt',
+    'yuv420p',
+    '-passlogfile',
+    passLog,
+  ];
+  run([...twoPassArgs, '-pass', '1', '-an', '-f', 'mp4', nullSink]);
+  run([...twoPassArgs, '-pass', '2', '-an', '-movflags', '+faststart', twoPassMp4]);
+  assert.ok(statSync(twoPassMp4).size > 500);
+
+  // 5. HEVC (libx265) encode + decode verification
+  const hevcMp4 = join(root, 'hevc.mp4');
+  run([
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-i',
+    h264Mp4,
+    '-c:v',
+    'libx265',
+    '-x265-params',
+    'log-level=error:pools=1:frame-threads=1',
+    '-tag:v',
+    'hvc1',
+    '-pix_fmt',
+    'yuv420p',
+    '-an',
+    hevcMp4,
+  ]);
+  assert.ok(statSync(hevcMp4).size > 500);
+
+  // 6. JPEG image validation (-xerror -f null -)
+  const jpgFile = join(root, 'frame.jpg');
+  run([
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    'color=black:s=160x90',
+    '-frames:v',
+    '1',
+    jpgFile,
+  ]);
+  assert.ok(readFileSync(jpgFile).length > 100);
+  run(['-v', 'error', '-xerror', '-max_pixels', '10000000', '-i', jpgFile, '-frames:v', '1', '-f', 'null', '-']);
+
+  console.log('ALL_MINIMAL_FFMPEG_CHECKS_PASSED');
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

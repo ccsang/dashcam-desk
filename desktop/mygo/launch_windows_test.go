@@ -83,4 +83,32 @@ func TestWindowsAppLaunchPathsPreventNestedProfile(t *testing.T) {
 	if !strings.EqualFold(gotProfile, filepath.Join(resolvedRoot, "profile")) {
 		t.Fatalf("gotProfile = %q, want %q", gotProfile, filepath.Join(resolvedRoot, "profile"))
 	}
+
+	if err := os.WriteFile(filepath.Join(appDir, "portable.flag"), []byte("1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !isPortableBundle(appDir) {
+		t.Fatal("expected isPortableBundle to return true when portable.flag exists")
+	}
+	_, gotPortableProfile, err := appLaunchPaths(appDir, "", "", false)
+	if err != nil {
+		t.Fatalf("portable appLaunchPaths failed: %v", err)
+	}
+	if !strings.EqualFold(gotPortableProfile, filepath.Join(resolvedRoot, "Dashcam Desk-data")) {
+		t.Fatalf("gotPortableProfile = %q, want sibling %q", gotPortableProfile, filepath.Join(resolvedRoot, "Dashcam Desk-data"))
+	}
+
+	runtimeDir := bundledRuntimeDir(filepath.Join(appDir, "resources"))
+	bundledNode := filepath.Join(runtimeDir, "node.exe")
+	systemDir := t.TempDir()
+	makeWindowsDummyExec(t, bundledNode)
+	makeWindowsDummyExec(t, filepath.Join(systemDir, "node.exe"))
+	toolPath := buildAppToolPath(t.TempDir(), systemDir, runtimeDir)
+	resolved, err := resolveNodeExecutable("node", toolPath)
+	if err != nil {
+		t.Fatalf("resolveNodeExecutable failed: %v", err)
+	}
+	if resolved != bundledNode {
+		t.Fatalf("expected bundled %s, got %s", bundledNode, resolved)
+	}
 }

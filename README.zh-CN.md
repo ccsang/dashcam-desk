@@ -55,14 +55,22 @@
 
 ## 安装与运行
 
-### 环境依赖
+### 桌面端安装包（推荐，开箱即用）
+
+可直接从 [GitHub Releases](https://github.com/ccsang/dashcam-desk/releases) 下载安装：
+
+- **macOS（`.dmg` / `.zip`）与 Windows（`setup.exe` / `-portable.zip`）正式版已内置精简运行时（Node.js + 极简 FFmpeg），且内置纯代码 EXIF / MP4 解析，无需手工安装 Node.js、FFmpeg、FFprobe 或 ExifTool**；
+- **防占 C 盘**：Windows 安装器检测到可写 D 盘时默认推荐安装至 `D:\Dashcam Desk`（也可任选路径）；便携压缩包 `-portable.zip` 默认将数据与导出文件放在同级目录，不占用 C 盘系统目录；
+- **车牌识别**：macOS 原生支持 Apple Vision 离线识别；Windows 基础版无需 Python 即可正常运行并支持手动填写车牌，需要自动识别可通过插件市场按需扩展。
+
+### 源码开发依赖
 
 - **macOS** 或 **Windows (x64)** 桌面端（均基于原生 `desktop/mygo` 壳构建；Apple Vision 识别与 Apple 地址服务仅在 macOS 可用）
 - **Node.js** `>= 22.19.0` 与 **pnpm**（`11.x`）
 - **Go** `>= 1.27`（用于构建与运行原生桌面壳）
-- **音视频与元数据工具**：
-  - macOS：`brew install ffmpeg exiftool`
-  - Windows：`winget install OpenJS.NodeJS.LTS Gyan.FFmpeg OliverBetz.ExifTool`
+- **FFmpeg**（仅源码开发时需要本机提供，可用 `scripts/build-minimal-ffmpeg.sh` 编译精简版）：
+  - macOS：`brew install ffmpeg`
+  - Windows：`winget install Gyan.FFmpeg`
 - *（可选）* 本地 HyperLPR3 车牌识别 Python 环境：
   ```sh
   python3.12 -m venv .data/hyperlpr-venv

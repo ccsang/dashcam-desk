@@ -52,7 +52,7 @@ export async function sampleTargetGap(source:string,target:TargetAnchor,seconds:
   if(!frames.size)return {anchors:[],report};
   const parsed = coordinator
     ? (await coordinator.stage('full-frame', [...frames.keys()], {})).results
-    : JSON.parse(await new Promise<string>((done,reject)=>execFile(process.env.HYPERLPR_PYTHON||resolve('.data/hyperlpr-venv/bin/python'),[resolve('scripts/hyperlpr-json.py'),...frames.keys()],{timeout:45000,maxBuffer:4*1024*1024},(e,out)=>e?reject(Error('补采车牌识别失败或超时')):done(out))));
+    : JSON.parse(await new Promise<string>((done,reject)=>execFile(process.env.HYPERLPR_PYTHON||resolve('.data/hyperlpr-venv/bin/python'),[resolve('scripts/hyperlpr-json.py'),...frames.keys()],{timeout:45000,maxBuffer:4*1024*1024,windowsHide:true},(e,out)=>e?reject(Error('补采车牌识别失败或超时')):done(out))));
   const anchors=parseSampledPlates(parsed,frames,target);
   if(Array.isArray(parsed)&&parsed.some(item=>item.error))report.warnings.push('部分补采画面OCR失败，未作为身份依据');
   report.candidateCount=anchors.length;return {anchors,report};

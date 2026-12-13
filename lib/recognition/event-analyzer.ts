@@ -36,6 +36,7 @@ import {roadWindow} from './road-window.ts';
 import {roadCandidates,type RoadCandidate} from './road-candidates.ts';
 import {analyzeTrackDirection} from './track-direction.ts';
 import {readEmbeddedGpsTrack} from '../media/exiftool.ts';
+import {parseMp4Metadata} from '../media/mp4-metadata.ts';
 import { loadViolationRules, activeRuleCode } from './violation-rules.ts';
 
 export interface EventAnalysisInput {
@@ -171,7 +172,7 @@ const OVERLAY_TIME = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?\s+(\d{1,2}
 
 function execText(command: string, args: readonly string[], timeout = 120_000): Promise<string> {
   return new Promise((resolvePromise, reject) => {
-    execFile(command, [...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout }, (error, stdout, stderr) => {
+    execFile(command, [...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout, windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
         const failure = new Error(stderr.trim() || error.message);
         Object.assign(failure, {
@@ -201,7 +202,25 @@ async function extractFrames(
   const visionPaths: string[] = [];
   const offsetByPath = new Map<string, number>();
   const cropByPath=new Map<string,NormalizedBox>();
-  const probe=await cachedFileJson(videoPath,'dimensions-v1',async()=>JSON.parse(await execText('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',videoPath])) as {streams:Array<{width:number;height:number}>});
+  const probe = await cachedFileJson(videoPath, 'dimensions-v2', async () => {
+    const mp4 = await parseMp4Metadata(videoPath);
+    if (mp4?.video && mp4.video.width > 0 && mp4.video.height > 0) {
+      return { streams: [{ width: mp4.video.width, height: mp4.video.height }] };
+    }
+    return JSON.parse(
+      await execText('ffprobe', [
+        '-v',
+        'error',
+        '-select_streams',
+        'v:0',
+        '-show_entries',
+        'stream=width,height',
+        '-of',
+        'json',
+        videoPath,
+      ]),
+    ) as { streams: Array<{ width: number; height: number }> };
+  });
   const dimensions=probe.streams[0];
   if(!dimensions?.width||!dimensions.height)throw new Error('无法读取画面尺寸。');
   for (let index = 0; index < offsets.length; index += 1) {

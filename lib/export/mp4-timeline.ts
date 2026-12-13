@@ -272,7 +272,9 @@ export async function parseMp4Timeline(path: string): Promise<Mp4Timeline | null
       if (cttsSlice && !ctts) return null;
 
       const stssSlice = stblChildren.find((box) => box.type === 'stss');
-      const syncIndices = stssSlice ? parseStss(moov.subarray(stssSlice.contentStart, stssSlice.end), dts.length) : null;
+      const syncIndices = stssSlice
+        ? parseStss(moov.subarray(stssSlice.contentStart, stssSlice.end), dts.length)
+        : Array.from({ length: dts.length }, (_, index) => index);
       if (!syncIndices) return null;
 
       const anchorTicks = edit?.mediaTime ?? 0;

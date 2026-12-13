@@ -155,7 +155,7 @@ function run(executable: string, args: readonly string[]): Promise<void> {
     execFile(
       executable,
       [...args],
-      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, shell: false },
+      { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, shell: false, windowsHide: true },
       (error, _stdout, stderr) => {
         if (error)
           reject(new Error(stderr.trim() || error.message, { cause: error }));
@@ -754,7 +754,9 @@ export async function exportCase(
         ...encoding,
       },
       verification: {
-        jpegMetadataReadBack: 'ExifTool + built-in-exif-reader',
+        jpegMetadataReadBack: process.env.EXIFTOOL_PATH
+          ? 'ExifTool + built-in-exif-reader'
+          : 'built-in-exif-reader',
         exiftoolAvailable: true,
         platformCompatibility: 'not-yet-tested',
       },

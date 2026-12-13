@@ -1,6 +1,8 @@
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 
 Unicode True
+SetCompressor /SOLID lzma
 Name "Dashcam Desk"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Dashcam Desk"
@@ -22,6 +24,23 @@ RequestExecutionLevel user
 
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function .onInit
+  ; If upgrading or previously installed, keep the existing directory from registry.
+  ReadRegStr $0 HKCU "Software\DashcamDesk" "InstallDir"
+  ${If} $0 == ""
+    ; Check if D:\ is a fixed local drive (DRIVE_FIXED = 3) and writable to avoid filling C:\.
+    System::Call 'kernel32::GetDriveTypeW(w "D:\") i .r1'
+    ${If} $1 == 3
+      ClearErrors
+      CreateDirectory "D:\Dashcam Desk"
+      ${IfNot} ${Errors}
+        RMDir "D:\Dashcam Desk"
+        StrCpy $INSTDIR "D:\Dashcam Desk"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 Section "Dashcam Desk" SecMain
   SetOutPath "$INSTDIR"

@@ -803,17 +803,24 @@ function DashboardContent() {
         .filter(([, status]) => !status?.available)
         .map(([name]) => name);
       const ocrUnavailable = data.tools?.ocr?.available !== true;
+      const ocrRequired = data.platform === 'darwin';
       const details =
         [
           readyTools.length > 0 ? `${readyTools.join(' + ')} 已就绪` : null,
           missingTools.length > 0 ? `${missingTools.join('、')} 不可用` : null,
-          ocrUnavailable ? OCR_DEGRADED_HINT : null,
+          ocrUnavailable
+            ? ocrRequired
+              ? OCR_DEGRADED_HINT
+              : '可选车牌识别插件未启用，支持手动填写或安装识别插件'
+            : null,
         ]
           .filter((detail): detail is string => Boolean(detail))
           .join('；') || '本地扫描服务已就绪';
       setHealth({
         status:
-          missingTools.length > 0 || ocrUnavailable ? 'degraded' : 'online',
+          missingTools.length > 0 || (ocrRequired && ocrUnavailable)
+            ? 'degraded'
+            : 'online',
         details,
       });
     } catch (healthError) {

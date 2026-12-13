@@ -1,0 +1,25 @@
+Dashcam Desk — Third-Party Software Notices
+===========================================
+
+Dashcam Desk itself is licensed under the MIT License.
+Desktop release packages optionally bundle the following unmodified or
+minimal-configured runtime binaries in `resources/runtime/` so the application
+runs out of the box without system-wide installation:
+
+1. Node.js
+   - License: MIT License (https://github.com/nodejs/node/blob/main/LICENSE)
+   - Website: https://nodejs.org/
+
+2. FFmpeg (minimal static build with libx264 and libx265)
+   - FFmpeg License: GNU General Public License (GPL) v3 or later when built
+     with `--enable-gpl --enable-version3 --enable-libx264 --enable-libx265`.
+   - FFmpeg Source: https://ffmpeg.org/download.html
+   - libx264 Source: https://code.videolan.org/videolan/x264 (GPLv2+)
+   - libx265 Source: https://github.com/videolan/x265 (GPLv2+)
+   - Build configuration used by Dashcam Desk: see
+     `scripts/build-minimal-ffmpeg.sh` in the Dashcam Desk repository
+     (https://github.com/ccsang/dashcam-desk).
+
+3. Embedded NPM Dependencies (e.g., classic-level, quickjs-wasi)
+   - Licensed under their respective permissive licenses (MIT / ISC / Apache-2.0)
+     as documented in `package.json` and `pnpm-lock.yaml`.

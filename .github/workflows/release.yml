@@ -118,6 +118,24 @@ jobs:
       - name: Build local bundle
         run: pnpm build:local
 
+      - name: Cache minimal FFmpeg (macOS)
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: .data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg
+          key: minimal-ffmpeg-darwin-${{ matrix.mach_arch }}-${{ hashFiles('scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build minimal FFmpeg (macOS)
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          brew install nasm cmake pkgconf
+          bash scripts/build-minimal-ffmpeg.sh ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
+
+      - name: Verify minimal FFmpeg (macOS)
+        run: |
+          ls -lh ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
+          node scripts/verify-minimal-ffmpeg.mjs ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
+
       - name: Import Apple Developer ID certificate (optional)
         env:
           MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
@@ -167,6 +185,10 @@ jobs:
           OUT_DIR="$RUNNER_TEMP/out"
           mkdir -p "$OUT_DIR"
 
+          cp "$(command -v node)" "$RUNNER_TEMP/bundled-node"
+          export ACCIDANT_BUNDLE_NODE="$RUNNER_TEMP/bundled-node"
+          export ACCIDANT_BUNDLE_FFMPEG=".data/runtime/darwin-${TARGET_MACH_ARCH}/ffmpeg"
+
           if [ "${HAS_MAC_SIGNING:-false}" = "true" ]; then
             node desktop/mygo/package.mjs --production "$OUT_DIR"
           else
@@ -192,6 +214,10 @@ jobs:
           [ "$PLIST_VERSION" = "$ACCIDANT_DESKTOP_BUILD_VERSION" ]
           [ "$PLIST_ID" = "com.accidant.desktop.mygo" ]
           [ -f "$APP_PATH/Contents/Resources/dist/local/server.mjs" ]
+          [ -x "$APP_PATH/Contents/Resources/runtime/node" ]
+          [ -x "$APP_PATH/Contents/Resources/runtime/ffmpeg" ]
+          "$APP_PATH/Contents/Resources/runtime/node" -v
+          "$APP_PATH/Contents/Resources/runtime/ffmpeg" -version | head -n 1
 
       - name: Create DMG, sign, notarize, and archive ZIP
         env:
@@ -332,6 +358,60 @@ jobs:
       - name: Build local bundle
         run: pnpm build:local
 
+      - name: Cache minimal FFmpeg (macOS)
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: .data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg
+          key: minimal-ffmpeg-darwin-${{ matrix.mach_arch }}-${{ hashFiles('scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Build minimal FFmpeg (macOS)
+        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          brew install nasm cmake pkgconf
+          bash scripts/build-minimal-ffmpeg.sh ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
+
+      - name: Verify minimal FFmpeg (macOS)
+        run: |
+          ls -lh ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
+          node scripts/verify-minimal-ffmpeg.mjs ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
+
+      - name: Cache minimal FFmpeg (Windows)
+        id: cache-win-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: .data/runtime/win32-x64/ffmpeg.exe
+          key: minimal-ffmpeg-win32-x64-${{ hashFiles('scripts/build-minimal-ffmpeg.sh') }}
+
+      - name: Setup MSYS2 for minimal FFmpeg build
+        if: steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-zlib
+            make
+            diffutils
+
+      - name: Build minimal FFmpeg (Windows)
+        if: steps.cache-win-ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          bash scripts/build-minimal-ffmpeg.sh ".data/runtime/win32-x64/ffmpeg.exe"
+
+      - name: Verify minimal FFmpeg (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Item '.data\runtime\win32-x64\ffmpeg.exe' | Format-Table Name, Length
+          node scripts/verify-minimal-ffmpeg.mjs '.data\runtime\win32-x64\ffmpeg.exe'
+          if ($LASTEXITCODE -ne 0) { throw "verify-minimal-ffmpeg failed" }
+
       - name: Run Go tests on Windows
         shell: pwsh
         run: |
@@ -352,6 +432,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $WinOut = Join-Path $env:RUNNER_TEMP 'win-out'
           New-Item -ItemType Directory -Force -Path $WinOut | Out-Null
+          $env:ACCIDANT_BUNDLE_NODE = (Get-Command node).Source
+          $env:ACCIDANT_BUNDLE_FFMPEG = (Resolve-Path '.data\runtime\win32-x64\ffmpeg.exe').Path
           node desktop/mygo/package-windows.mjs --production $WinOut
           if ($LASTEXITCODE -ne 0) { throw "package-windows.mjs failed with exit code $LASTEXITCODE" }
 
@@ -360,11 +442,18 @@ jobs:
             (Join-Path $AppDir 'dashcam-desk.exe'),
             (Join-Path $AppDir 'app-icon.ico'),
             (Join-Path $AppDir 'VERSION.txt'),
-            (Join-Path $AppDir 'resources\dist\local\server.mjs')
+            (Join-Path $AppDir 'THIRD_PARTY_NOTICES.txt'),
+            (Join-Path $AppDir 'resources\dist\local\server.mjs'),
+            (Join-Path $AppDir 'resources\runtime\node.exe'),
+            (Join-Path $AppDir 'resources\runtime\ffmpeg.exe')
           )
           foreach ($Item in $Required) {
             if (-not (Test-Path $Item)) { throw "Missing packaged file: $Item" }
           }
+          & (Join-Path $AppDir 'resources\runtime\node.exe') -v
+          if ($LASTEXITCODE -ne 0) { throw "Bundled node.exe smoke failed" }
+          & (Join-Path $AppDir 'resources\runtime\ffmpeg.exe') -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "Bundled ffmpeg.exe smoke failed" }
           $NodeBindings = Get-ChildItem -Path (Join-Path $AppDir 'resources\dist\local\node_modules\classic-level\prebuilds') -Recurse -Filter '*.node' -ErrorAction SilentlyContinue
           if (-not $NodeBindings) {
             throw 'Missing classic-level native .node binding for win32'
@@ -393,15 +482,16 @@ jobs:
               Sort-Object FullName -Descending |
               Select-Object -First 1 -ExpandProperty FullName
             if (-not $SignTool) { throw 'signtool.exe not found on Windows runner.' }
-            $AppExe = Join-Path $AppDir 'dashcam-desk.exe'
-            & $SignTool sign /f $PfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $AppExe
-            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $AppExe" }
+            foreach ($ExeTarget in @(
+              (Join-Path $AppDir 'dashcam-desk.exe'),
+              (Join-Path $AppDir 'resources\runtime\ffmpeg.exe')
+            )) {
+              & $SignTool sign /f $PfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $ExeTarget
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $ExeTarget" }
+            }
           } else {
             Write-Output '::warning::WINDOWS_CERTIFICATE_PFX is not configured; skipping Windows Authenticode signing.'
           }
-
-          $ZipPath = Join-Path $ArtifactsDir "dashcam-desk-v${env:RELEASE_VERSION}-windows-amd64-portable.zip"
-          Compress-Archive -Path $AppDir -DestinationPath $ZipPath -Force
 
           $MakensisCmd = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $MakensisCmd -and (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
@@ -427,6 +517,12 @@ jobs:
             & $SignTool sign /f $PfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $SetupPath
             if ($LASTEXITCODE -ne 0) { throw "signtool failed for $SetupPath" }
           }
+
+          $PortableFlag = Join-Path $AppDir 'portable.flag'
+          Set-Content -Path $PortableFlag -Value "1" -NoNewline -Encoding ASCII
+          $ZipPath = Join-Path $ArtifactsDir "dashcam-desk-v${env:RELEASE_VERSION}-windows-amd64-portable.zip"
+          Compress-Archive -Path $AppDir -DestinationPath $ZipPath -Force
+          Remove-Item -Force $PortableFlag
 
           Get-ChildItem $ArtifactsDir | Format-Table Name, Length
 

@@ -38,14 +38,15 @@ function rational(values: readonly [number, number][]): Buffer {
 
 function dms(value: number): readonly [number, number][] {
   const magnitude = Math.abs(value);
-  const degrees = Math.floor(magnitude);
-  const minutesValue = (magnitude - degrees) * 60;
-  const minutes = Math.floor(minutesValue);
-  const seconds = (minutesValue - minutes) * 60;
+  const totalSecondsMillionths = Math.round(magnitude * 3600 * 1_000_000);
+  const degrees = Math.floor(totalSecondsMillionths / (3600 * 1_000_000));
+  const remAfterDeg = totalSecondsMillionths - degrees * 3600 * 1_000_000;
+  const minutes = Math.floor(remAfterDeg / (60 * 1_000_000));
+  const secondsMillionths = remAfterDeg - minutes * 60 * 1_000_000;
   return [
     [degrees, 1],
     [minutes, 1],
-    [Math.round(seconds * 1_000_000), 1_000_000],
+    [secondsMillionths, 1_000_000],
   ];
 }
 
