@@ -85,8 +85,8 @@ jobs:
   mac:
     needs: prepare
     runs-on: ${{ matrix.os }}
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: macos-15
