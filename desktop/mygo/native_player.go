@@ -1,5 +1,3 @@
-//go:build darwin
-
 package main
 
 import (
@@ -13,8 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -170,13 +166,7 @@ func (d *Desktop) validNativeSource(file nativeSource) bool {
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok &&
-		file.Device == strconv.FormatInt(int64(stat.Dev), 10) &&
-		file.Inode == strconv.FormatUint(stat.Ino, 10) &&
-		file.Size == strconv.FormatInt(info.Size(), 10) &&
-		file.Modified == strconv.FormatInt(info.ModTime().UnixNano(), 10) &&
-		file.Changed == strconv.FormatInt(stat.Ctimespec.Nano(), 10)
+	return matchNativeSourceStat(info, file)
 }
 
 func (d *Desktop) OpenNativeReviewPlayer(ctx context.Context, request nativePlayerOpen) (nativePlayerState, error) {

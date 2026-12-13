@@ -1,5 +1,3 @@
-//go:build darwin
-
 package main
 
 import (
@@ -21,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -68,7 +65,7 @@ func startLocalServer(ctx context.Context, root, profile, node, channel, nativeT
 	command := exec.Command(node, entry)
 	command.Dir = root
 	command.Env = []string{"PORT=0", "ACCIDANT_MYGO_PLUGINS=1", "ACCIDANT_DESKTOP_CHANNEL=" + channel}
-	keys := []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR"}
+	keys := localServerBaseEnvKeys()
 	serverToken, webSession := rand.Text(), rand.Text()
 	command.Env = append(command.Env, "ACCIDANT_DESKTOP_TOKEN="+serverToken, "ACCIDANT_MYGO_WEB_SESSION="+webSession)
 	if channel == "production" {
@@ -92,7 +89,7 @@ func startLocalServer(ctx context.Context, root, profile, node, channel, nativeT
 			command.Env = append(command.Env, key+"="+value)
 		}
 	}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureLocalServerCommand(command)
 	command.Stderr = os.Stderr
 	output, err := command.StdoutPipe()
 	if err != nil {
@@ -141,20 +138,7 @@ func startLocalServer(ctx context.Context, root, profile, node, channel, nativeT
 }
 
 func (s *localServer) stop() {
-	select {
-	case <-s.done:
-		return
-	default:
-	}
-	_ = s.command.Process.Signal(syscall.SIGTERM)
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-s.done:
-	case <-timer.C:
-		_ = syscall.Kill(-s.command.Process.Pid, syscall.SIGKILL)
-		<-s.done
-	}
+	stopLocalServerProcess(s.command, s.done)
 }
 
 func isOrigin(raw, origin string) bool {
@@ -192,16 +176,13 @@ func run(root, profile, node, channel string, smoke, nativePlayer bool) error {
 		}
 		defer os.RemoveAll(profile)
 	}
-	lock, err := os.OpenFile(filepath.Join(profile, ".mygo.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	lock, err := acquireProfileLock(profile)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.New("该原型资料目录已有窗口正在使用")
-	}
 
-	lifetime, stopListening := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	lifetime, stopListening := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stopListening()
 	startup, cancel := context.WithTimeout(lifetime, 20*time.Second)
 	nativeToken := ""
@@ -268,14 +249,15 @@ func run(root, profile, node, channel string, smoke, nativePlayer bool) error {
 			go fail(errors.New("无法初始化 MyGo 会话"))
 			return
 		}
+		titleBarStyle, titleBarHeight := windowTitleBarStyle()
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title: title, URL: "about:blank", Hidden: true,
-			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 44,
+			TitleBarStyle: titleBarStyle, TitleBarHeight: titleBarHeight,
 			Width: width, Height: height, MinWidth: min(width, 1080), MinHeight: min(height, 720),
 			Page: mygo.PageOptions{
 				TrustedOrigins:       []string{server.origin},
 				Session:              session,
-				PreloadScript:        fmt.Sprintf("if (location.origin === %q) { (function(channel, nativePlayer) {\n%s\n})(%q, %t); }", server.origin, preload, channel, nativePlayer),
+				PreloadScript:        fmt.Sprintf("if (location.origin === %q) { (function(channel, nativePlayer, platform) {\n%s\n})(%q, %t, %q); }", server.origin, preload, channel, nativePlayer, desktopPlatform()),
 				ContentRules:         []*mygo.ContentRules{rules},
 				BackgroundThrottling: mygo.ThrottlingOff,
 				Autoplay:             mygo.AutoplayAllow,
@@ -407,7 +389,7 @@ func main() {
 			if err != nil {
 				log.Fatal(err)
 			}
-			*profile = filepath.Join(config, "证据台 MyGo")
+			*profile = filepath.Join(config, productionProfileDirName())
 		}
 	default:
 		log.Fatal("不支持的证据台应用模式")

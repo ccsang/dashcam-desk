@@ -102,7 +102,7 @@ pnpm lint
 
 ## 6. 自动构建与发布 Release
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动在 macOS Apple Silicon (`arm64`) 与 Intel (`amd64`) runner 上并行打包客户端（`.dmg` 与 `.zip`），生成 `SHA256SUMS` 与构建溯源凭证，采用「先 Draft 上传产物再一次性公开」的安全发布策略，并在配置了 Webhook 时自动发送 Discord 通知。
+[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动在 macOS Apple Silicon (`arm64`)、Intel (`amd64`) 与 Windows (`windows-amd64` 便携 `.zip` + NSIS 安装器 `.exe`) runner 上并行打包客户端，生成 `SHA256SUMS` 与构建溯源凭证，采用「先 Draft 上传产物再一次性公开」的安全发布策略，并在配置了 Webhook 时自动发送 Discord 通知。
 
 ### 触发方式
 

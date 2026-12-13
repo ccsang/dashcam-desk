@@ -1,0 +1,141 @@
+import { execFileSync } from 'node:child_process';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { resolveBundleVersion } from './package-options.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const usage = '用法（Windows）：node desktop/mygo/package-windows.mjs [--production] [输出目录]';
+const { values: { production }, positionals } = parseArgs({
+  options: {
+    production: { type: 'boolean', default: false },
+  },
+  allowPositionals: true,
+});
+if (process.platform !== 'win32' || positionals.length > 1) throw Error(usage);
+
+async function copyServerDependencies(destination) {
+  const copied = new Map();
+  const nativeBindings = [];
+  async function copyDependency(name, from) {
+    const require = createRequire(join(from, 'package.json'));
+    let manifest;
+    try {
+      manifest = require.resolve(`${name}/package.json`);
+    } catch {
+      manifest = name === 'quickjs-wasi'
+        ? join(dirname(require.resolve('quickjs-wasi/quickjs.wasm')), 'package.json')
+        : join(dirname(require.resolve(name)), 'package.json');
+    }
+    const previous = copied.get(name);
+    if (previous === manifest) return;
+    if (previous) throw Error(`服务器依赖有多份版本：${name}`);
+    copied.set(name, manifest);
+    const source = dirname(manifest);
+    const target = join(destination, name);
+    const { dependencies } = JSON.parse(await readFile(manifest, 'utf8'));
+    const winPrebuilds = (entry) => entry.startsWith('win32-') &&
+      entry.slice('win32-'.length).split('+').includes(process.arch);
+    await cp(source, target, {
+      recursive: true,
+      dereference: true,
+      filter(file) {
+        const [folder, prebuild] = relative(source, file).split(sep);
+        if (folder === 'prebuilds') return !prebuild || winPrebuilds(prebuild);
+        return !folder.startsWith('.') && !folder.endsWith('.d.ts') &&
+          !['node_modules', 'test', 'tests', 'types', 'deps', 'binding.cc', 'binding.gyp'].includes(folder);
+      },
+    });
+    if (name === 'classic-level') {
+      const prebuilds = join(target, 'prebuilds');
+      for (const entry of (await readdir(prebuilds)).filter(winPrebuilds)) {
+        const directory = join(prebuilds, entry);
+        for (const file of await readdir(directory)) {
+          if (file.endsWith('.node')) nativeBindings.push(join(directory, file));
+        }
+      }
+      if (!nativeBindings.length) throw Error(`找不到本机的 classic-level Windows (${process.arch}) 预编译依赖。`);
+    }
+    for (const dependency of Object.keys(dependencies ?? {})) await copyDependency(dependency, source);
+  }
+  await copyDependency('classic-level', root);
+  await copyDependency('quickjs-wasi', root);
+  return nativeBindings;
+}
+
+async function packageWindowsApp(output) {
+  const previousBundle = await lstat(output).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (previousBundle && !previousBundle.isDirectory()) {
+    throw Error('输出位置已存在同名非目录文件，请指定另一输出目录。');
+  }
+  await mkdir(dirname(output), { recursive: true });
+  const stage = await mkdtemp(join(dirname(output), '.mygo-win-package-'));
+  const appDir = join(stage, 'Dashcam Desk');
+  const resources = join(appDir, 'resources');
+  const executable = join(appDir, 'dashcam-desk.exe');
+  const backup = join(stage, 'previous');
+  let preserveStage = false;
+  try {
+    await mkdir(resources, { recursive: true });
+    for (const entry of [
+      'dist/local/server.mjs',
+      'dist/local/recipe-worker.mjs',
+      'dist/local/assets',
+      'dist/local/client',
+      'desktop/mygo/store.mjs',
+      'desktop/shared/recovery-draft.mjs',
+      'desktop/shared/test-network.mjs',
+      'scripts/hyperlpr-json.py',
+      'scripts/plate-target-json.py',
+      'scripts/track-target.py',
+      'config/violation-rules.json',
+    ]) {
+      const target = join(resources, entry);
+      await mkdir(dirname(target), { recursive: true });
+      await cp(join(root, entry), target, { recursive: true });
+    }
+    await copyServerDependencies(join(resources, 'dist/local/node_modules'));
+    await cp(join(root, 'desktop/mygo/assets/app-icon.ico'), join(appDir, 'app-icon.ico'));
+    await writeFile(join(resources, 'package.json'), '{"type":"module"}\n');
+
+    const { version: packageVersion } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const { shortVersion } = resolveBundleVersion(
+      packageVersion,
+      process.env.ACCIDANT_DESKTOP_BUILD_VERSION,
+    );
+    await writeFile(join(appDir, 'VERSION.txt'), `${shortVersion}\n`);
+
+    const ldflags = production ? '-H=windowsgui -X main.appChannel=production' : '-H=windowsgui';
+    execFileSync('go', ['build', '-trimpath', `-ldflags=${ldflags}`, '-o', executable, '.'], {
+      cwd: join(root, 'desktop/mygo'),
+      stdio: 'inherit',
+    });
+
+    if (previousBundle) await rename(output, backup);
+    try {
+      await rename(appDir, output);
+    } catch (error) {
+      if (previousBundle) {
+        preserveStage = true;
+        await rename(backup, output);
+        preserveStage = false;
+      }
+      throw error;
+    }
+    return output;
+  } finally {
+    if (!preserveStage) await rm(stage, { recursive: true, force: true });
+  }
+}
+
+await lstat(join(root, 'dist/local/server.mjs')).catch((error) => {
+  if (error.code !== 'ENOENT') throw error;
+  throw Error('缺少本地服务构建，请先运行 pnpm build:local。');
+});
+const outRoot = resolve(positionals[0] ?? join(root, 'dist/mygo-win'));
+console.log(await packageWindowsApp(join(outRoot, 'Dashcam Desk')));

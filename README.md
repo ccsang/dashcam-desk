@@ -58,13 +58,12 @@ Inspect officially signed packages and submit license applications online at [ht
 
 ### Prerequisites
 
-- **macOS** (required for the MyGo native WKWebView desktop app, Apple Vision OCR, and Apple CoreLocation reverse geocoding; core Node services and unit tests also run on Unix-like systems)
+- **macOS** or **Windows (x64)** desktop client (`desktop/mygo`), with macOS additionally supporting Apple Vision OCR and Apple CoreLocation reverse geocoding.
 - **Node.js** `>= 22.19.0` + **pnpm** (`11.x`)
 - **Go** `>= 1.27` (for building and running `desktop/mygo`)
 - **Media CLI tools**:
-  ```sh
-  brew install ffmpeg exiftool
-  ```
+  - macOS: `brew install ffmpeg exiftool`
+  - Windows: `winget install OpenJS.NodeJS.LTS Gyan.FFmpeg OliverBetz.ExifTool`
 - *(Optional)* Dedicated Python `3.12` environment for HyperLPR3 plate OCR:
   ```sh
   python3.12 -m venv .data/hyperlpr-venv

@@ -1,5 +1,3 @@
-//go:build darwin
-
 package main
 
 import (
@@ -15,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -65,19 +64,30 @@ func canonicalDirectory(path string) (string, error) {
 	return canonical, nil
 }
 
+func equalLocalPath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 func (d *Desktop) directory(path string) (string, error) {
 	canonical, err := canonicalDirectory(path)
 	if err != nil {
 		return "", err
 	}
-	if d.channel != "production" && canonical != d.profile && !d.insideProfile(canonical) {
+	if d.channel != "production" && !equalLocalPath(canonical, d.profile) && !d.insideProfile(canonical) {
 		return "", errors.New("原型只允许使用试用资料目录")
 	}
 	return canonical, nil
 }
 
 func (d *Desktop) insideProfile(path string) bool {
-	return strings.HasPrefix(path, d.profile+string(filepath.Separator))
+	prefix := d.profile + string(filepath.Separator)
+	if runtime.GOOS == "windows" {
+		return strings.HasPrefix(strings.ToLower(path), strings.ToLower(prefix))
+	}
+	return strings.HasPrefix(path, prefix)
 }
 
 func (d *Desktop) profileExports() (string, error) {
@@ -479,7 +489,7 @@ func (d *Desktop) OpenPrivacySettings(ctx context.Context) error {
 	if d.channel != "production" {
 		return errors.New("仅正式版可以打开 macOS 隐私设置。")
 	}
-	return mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+	return openSystemPrivacySettings()
 }
 
 func (d *Desktop) RevealExportFolder(ctx context.Context, path string) error {
@@ -497,7 +507,7 @@ func (d *Desktop) RevealExportFolder(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	if d.channel == "production" && canonical != path {
+	if d.channel == "production" && !equalLocalPath(canonical, path) {
 		return errors.New("导出目录已移动或包含链接。")
 	}
 	return mygo.Shell.OpenPath(canonical)
@@ -643,7 +653,8 @@ func (d *Desktop) store(ctx context.Context, action string, input json.RawMessag
 	defer cancel()
 	command := exec.CommandContext(ctx, d.node, filepath.Join(d.root, "desktop", "mygo", "store.mjs"), d.profile, action)
 	command.Dir = d.root
-	command.Env = []string{"PATH=" + os.Getenv("PATH")}
+	command.Env = storeSubprocessEnv()
+	configureSubprocess(command)
 	command.Stdin = bytes.NewReader(input)
 	output, err := command.Output()
 	if err != nil {

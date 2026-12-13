@@ -1,5 +1,3 @@
-//go:build darwin
-
 package main
 
 import (
@@ -11,9 +9,6 @@ import (
 	"strings"
 )
 
-// Finder doesn't inherit the terminal's Homebrew PATH.
-const appToolPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-
 type launchUserError string
 
 func (e launchUserError) Error() string {
@@ -23,11 +18,6 @@ func (e launchUserError) Error() string {
 func isDirectory(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
-}
-
-func isExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir() && info.Mode()&0111 != 0
 }
 
 func parseSemverTuple(raw string) ([3]int, bool) {
@@ -81,7 +71,7 @@ func newestNodeVersionBinDirs(versionsDir, subPath string) []string {
 			continue
 		}
 		binDir := filepath.Join(versionsDir, entry.Name(), subPath)
-		if !isExecutableFile(filepath.Join(binDir, "node")) {
+		if !isExecutableFile(filepath.Join(binDir, nodeExecutableName())) {
 			continue
 		}
 		semver, ok := parseSemverTuple(entry.Name())
@@ -117,31 +107,8 @@ func buildAppToolPath(home, inheritedPath string) string {
 		seen[clean] = struct{}{}
 		parts = append(parts, clean)
 	}
-	for _, dir := range filepath.SplitList(appToolPath) {
+	for _, dir := range defaultToolPathDirs(home) {
 		add(dir)
-	}
-	if home != "" && filepath.IsAbs(home) {
-		for _, rel := range []string{
-			filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
-			filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
-			filepath.Join(home, ".volta", "bin"),
-			filepath.Join(home, ".asdf", "shims"),
-			filepath.Join(home, ".local", "share", "mise", "shims"),
-			filepath.Join(home, ".nvm", "current", "bin"),
-		} {
-			if isDirectory(rel) {
-				add(rel)
-			}
-		}
-		for _, dir := range newestNodeVersionBinDirs(filepath.Join(home, ".local", "share", "fnm", "node-versions"), filepath.Join("installation", "bin")) {
-			add(dir)
-		}
-		for _, dir := range newestNodeVersionBinDirs(filepath.Join(home, "Library", "Application Support", "fnm", "node-versions"), filepath.Join("installation", "bin")) {
-			add(dir)
-		}
-		for _, dir := range newestNodeVersionBinDirs(filepath.Join(home, ".nvm", "versions", "node"), "bin") {
-			add(dir)
-		}
 	}
 	for _, dir := range filepath.SplitList(inheritedPath) {
 		add(dir)
@@ -153,11 +120,12 @@ func resolveNodeExecutable(requested, toolPath string) (string, error) {
 	if requested != "" && requested != "node" {
 		return requested, nil
 	}
+	exeName := nodeExecutableName()
 	for _, dir := range filepath.SplitList(toolPath) {
 		if dir == "" {
 			continue
 		}
-		candidate := filepath.Join(dir, "node")
+		candidate := filepath.Join(dir, exeName)
 		if isExecutableFile(candidate) {
 			return candidate, nil
 		}
@@ -165,27 +133,15 @@ func resolveNodeExecutable(requested, toolPath string) (string, error) {
 	return "", launchUserError("未找到可用的 Node.js 运行时（需要 >= 22.19.0）。请安装 Node.js（支持 Homebrew、fnm、nvm、volta 或官方安装包）后重试。")
 }
 
-func appBundle(executable string) string {
-	macos := filepath.Dir(executable)
-	contents := filepath.Dir(macos)
-	app := filepath.Dir(contents)
-	if filepath.Base(macos) == "MacOS" && filepath.Base(contents) == "Contents" &&
-		strings.HasSuffix(filepath.Base(app), ".app") {
-		return app
-	}
-	return ""
-}
-
 func appLaunchPaths(app, root, profile string, smoke bool) (string, string, error) {
 	if root == "" {
-		root = filepath.Join(app, "Contents", "Resources")
+		root = appResourcesDir(app)
 	}
 	if profile == "" {
 		if smoke {
 			profile = os.TempDir()
 		} else {
-			name := strings.TrimSuffix(filepath.Base(app), ".app") + "资料"
-			profile = filepath.Join(filepath.Dir(app), name)
+			profile = filepath.Join(filepath.Dir(app), defaultAppProfileName(app))
 		}
 	}
 	absolute, err := filepath.Abs(profile)
@@ -194,6 +150,7 @@ func appLaunchPaths(app, root, profile string, smoke bool) (string, string, erro
 	}
 	// Resolve the existing prefix before run creates a directory, including when
 	// a newly named profile sits beneath a symlink.
+	sep := string(filepath.Separator)
 	for parent := absolute; ; parent = filepath.Dir(parent) {
 		actual, err := filepath.EvalSymlinks(parent)
 		if err == nil {
@@ -203,8 +160,8 @@ func appLaunchPaths(app, root, profile string, smoke bool) (string, string, erro
 			}
 			profile = filepath.Join(actual, suffix)
 			bundlePath, profilePath := strings.ToLower(app), strings.ToLower(profile)
-			if bundlePath == profilePath || strings.HasPrefix(profilePath, bundlePath+"/") ||
-				strings.HasPrefix(bundlePath, strings.TrimSuffix(profilePath, "/")+"/") {
+			if bundlePath == profilePath || strings.HasPrefix(profilePath, bundlePath+sep) ||
+				strings.HasPrefix(bundlePath, strings.TrimSuffix(profilePath, sep)+sep) {
 				return "", "", errors.New("试用资料目录必须独立于应用包")
 			}
 			return root, profile, nil

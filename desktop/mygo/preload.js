@@ -8,11 +8,21 @@
     return () => { listeners.delete(listener); };
   };
 
+  if (platform !== 'darwin') {
+    const applyPlatformInsets = () => {
+      document.documentElement?.style.setProperty('--mygo-titlebar-inset-left', '0px');
+    };
+    applyPlatformInsets();
+    if (!document.documentElement) {
+      window.addEventListener('DOMContentLoaded', applyPlatformInsets, { once: true });
+    }
+  }
+
   Object.defineProperty(window, 'evidenceDesktop', { value: Object.freeze({
     channel,
     shell: 'mygo',
-    platform: 'darwin',
-    canOpenPrivacySettings: channel === 'production',
+    platform,
+    canOpenPrivacySettings: channel === 'production' && platform === 'darwin',
     choosePluginPackage: kind => call('ChoosePluginPackage', kind),
     pluginMarketRequest: (path, method, body) => call('PluginMarketRequest', path, method, body ?? null),
     ...(nativePlayer ? {

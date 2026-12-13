@@ -57,13 +57,12 @@
 
 ### 环境依赖
 
-- **macOS**（原生桌面壳、系统视觉识别与原生地址服务需要 macOS；核心服务端与单测可在类 Unix 系统运行）
+- **macOS** 或 **Windows (x64)** 桌面端（均基于原生 `desktop/mygo` 壳构建；Apple Vision 识别与 Apple 地址服务仅在 macOS 可用）
 - **Node.js** `>= 22.19.0` 与 **pnpm**（`11.x`）
 - **Go** `>= 1.27`（用于构建与运行原生桌面壳）
 - **音视频与元数据工具**：
-  ```sh
-  brew install ffmpeg exiftool
-  ```
+  - macOS：`brew install ffmpeg exiftool`
+  - Windows：`winget install OpenJS.NodeJS.LTS Gyan.FFmpeg OliverBetz.ExifTool`
 - *（可选）* 本地 HyperLPR3 车牌识别 Python 环境：
   ```sh
   python3.12 -m venv .data/hyperlpr-venv

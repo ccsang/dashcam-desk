@@ -100,7 +100,7 @@ If you add or edit a built-in plugin or its helper files, check [scripts/build-l
 
 ## 6. Automated Releases & GitHub Secrets
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) builds macOS Universal/split desktop packages (`darwin-arm64` + `darwin-amd64`), verifies architectures, generates `SHA256SUMS` and SLSA build provenance, creates a draft GitHub Release before publishing, and sends a Discord notification when configured.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds macOS (`darwin-arm64` + `darwin-amd64`) and Windows (`windows-amd64` portable `.zip` + NSIS `.exe` installer) desktop packages, verifies targets, generates `SHA256SUMS` and SLSA build provenance, creates a draft GitHub Release before publishing, and sends a Discord notification when configured.
 
 ### Triggering a Release
 
