@@ -1,0 +1,7 @@
+allowBuilds:
+  '@google/genai': false
+  classic-level: true
+  esbuild: true
+  protobufjs: false
+  sharp: true
+  workerd: true

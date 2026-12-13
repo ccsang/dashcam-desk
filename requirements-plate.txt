@@ -1,0 +1,5 @@
+# Python 3.12. OpenCV 5's macOS wheel lacks the FFmpeg video backend used by tracking.
+hyperlpr3==0.1.3
+opencv-python==4.11.0.86
+numpy==1.26.4
+onnxruntime==1.23.2

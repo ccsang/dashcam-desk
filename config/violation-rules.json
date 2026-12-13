@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "jurisdiction": "深圳",
+  "updatedAt": "2026-09-04",
+  "rules": [
+    {
+      "id": "emergency-lane",
+      "displayName": "占用应急车道行驶（疑似）",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "solid-line",
+      "displayName": "违反禁止标线指示（疑似）",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "hatched-area",
+      "displayName": "驶入导流线或禁止通行区域（疑似）",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "unsafe-lane-change",
+      "displayName": "不按规定变更车道（疑似）",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "red-light",
+      "displayName": "违反交通信号灯通行（疑似）",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "wrong-way",
+      "displayName": "逆向行驶（疑似）",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "plate-obscured",
+      "displayName": "号牌污损或遮挡（疑似）",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "other",
+      "displayName": "其他疑似驾驶现象",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    },
+    {
+      "id": "none",
+      "displayName": "未识别到明确违法现象",
+      "code": null,
+      "source": null,
+      "effectiveFrom": null,
+      "effectiveTo": null
+    }
+  ],
+  "source": "本地现象分类词表；违法代码需从深圳交警当前官方入口核验后另行维护"
+}

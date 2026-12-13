@@ -1,0 +1,80 @@
+[
+  [
+    {
+      "text": "京A8T1001",
+      "frameOffsetSeconds": 30,
+      "sourceVideoId": "03",
+      "sourceFingerprint": "test-source",
+      "bbox": {
+        "x": 0.2986979166666667,
+        "y": 0.712037037037037,
+        "width": 0.021875,
+        "height": 0.013425925925925926
+      }
+    },
+    {
+      "text": "京ABT1001",
+      "frameOffsetSeconds": 30,
+      "sourceVideoId": "03",
+      "sourceFingerprint": "test-source",
+      "bbox": {
+        "x": 0.2984375,
+        "y": 0.7115740740740741,
+        "width": 0.022135416666666668,
+        "height": 0.013888888888888888
+      }
+    }
+  ],
+  [
+    {
+      "text": "京ACD2001",
+      "frameOffsetSeconds": 48,
+      "sourceVideoId": "15",
+      "sourceFingerprint": "test-source",
+      "bbox": {
+        "x": 0.26953125,
+        "y": 0.7296296296296296,
+        "width": 0.02578125,
+        "height": 0.016666666666666666
+      }
+    },
+    {
+      "text": "京ACD200",
+      "frameOffsetSeconds": 48,
+      "sourceVideoId": "15",
+      "sourceFingerprint": "test-source",
+      "bbox": {
+        "x": 0.26927083333333335,
+        "y": 0.7296296296296296,
+        "width": 0.022395833333333334,
+        "height": 0.016203703703703703
+      }
+    }
+  ],
+  [
+    {
+      "text": "沪AD3000",
+      "frameOffsetSeconds": 16.969,
+      "sourceVideoId": "16",
+      "sourceFingerprint": "test-source",
+      "bbox": {
+        "x": 0.1421875,
+        "y": 0.7342592592592593,
+        "width": 0.02421875,
+        "height": 0.025
+      }
+    },
+    {
+      "text": "沪AD30003",
+      "frameOffsetSeconds": 16.969,
+      "sourceVideoId": "16",
+      "sourceFingerprint": "test-source",
+      "bbox": {
+        "x": 0.14244791666666667,
+        "y": 0.7342592592592593,
+        "width": 0.027604166666666666,
+        "height": 0.02546296296296296
+      }
+    }
+  ]
+]

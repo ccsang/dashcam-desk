@@ -1,0 +1,63 @@
+{
+  "source": "20260902_142122_26742_N_A.MP4",
+  "eventTime": "2026-09-02T06:22:00Z",
+  "note": "35/38/41秒画面沿直路缓行，GPS局部方向不稳定；turning仅表示轨迹方向变化，不能据此认定实际转弯。",
+  "points": [
+    {
+      "capturedAt": "2026-09-02T06:21:57.000Z",
+      "gps": {
+        "latitude": 22.5393391927083,
+        "longitude": 113.947802734375
+      },
+      "rawMotionValue": null
+    },
+    {
+      "capturedAt": "2026-09-02T06:21:58.000Z",
+      "gps": {
+        "latitude": 22.5392171223958,
+        "longitude": 113.9478515625
+      },
+      "rawMotionValue": null
+    },
+    {
+      "capturedAt": "2026-09-02T06:21:59.000Z",
+      "gps": {
+        "latitude": 22.5392211914062,
+        "longitude": 113.947884114583
+      },
+      "rawMotionValue": null
+    },
+    {
+      "capturedAt": "2026-09-02T06:22:00.000Z",
+      "gps": {
+        "latitude": 22.5392496744792,
+        "longitude": 113.947900390625
+      },
+      "rawMotionValue": null
+    },
+    {
+      "capturedAt": "2026-09-02T06:22:01.000Z",
+      "gps": {
+        "latitude": 22.5392496744792,
+        "longitude": 113.947916666667
+      },
+      "rawMotionValue": null
+    },
+    {
+      "capturedAt": "2026-09-02T06:22:02.000Z",
+      "gps": {
+        "latitude": 22.5392374674479,
+        "longitude": 113.947932942708
+      },
+      "rawMotionValue": null
+    },
+    {
+      "capturedAt": "2026-09-02T06:22:03.000Z",
+      "gps": {
+        "latitude": 22.5393961588542,
+        "longitude": 113.947965494792
+      },
+      "rawMotionValue": null
+    }
+  ]
+}
