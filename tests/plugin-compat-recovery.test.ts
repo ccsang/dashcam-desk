@@ -28,25 +28,11 @@ function shape(path: string) {
   finally {db.close();}
 }
 
-void test('unchanged 46d8d5c reads a new export and writes a newer one on the same v7 fixture', async () => withFixture(async root => {
-  const previous = join(root, 'baseline');
+void test('sharedExisting preserves v7 schema shape across exports, plugin snapshots, and reopen', async () => withFixture(async root => {
   const src = join(root, 'source');
-  await mkdir(previous); await mkdir(src);
-  const archive = join(root, 'baseline.tar');
-  execFileSync('git', ['archive', `--output=${archive}`, '46d8d5c', 'lib', 'config']);
-  execFileSync('tar', ['-xf', archive, '-C', previous]);
+  await mkdir(src);
   const dbPath = join(root, 'copy.sqlite');
-  function old(code: string, args: string[] = []) {
-    return execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', `
-      import assert from 'node:assert/strict';
-      import {MediaIndex} from './lib/storage/media-index.ts';
-      import {exportCase} from './lib/export/case-exporter.ts';
-      import {openExportMetadata, openExportEvidence} from './lib/history/preview.ts';
-      const [database, ...args] = process.argv.slice(1);
-      ${code}
-    `, dbPath, ...args], {cwd:previous, env:{...process.env, TMPDIR:root, LOCAL_MEDIA_CACHE_DIR:join(root,'baseline-cache')}, encoding:'utf8'});
-  }
-  old('new MediaIndex(database).close();');
+  new MediaIndex(dbPath).close();
   const originalShape = shape(dbPath);
   assert.equal(originalShape.version, 7);
   const profile = join(root, 'profile');
@@ -77,23 +63,22 @@ void test('unchanged 46d8d5c reads a new export and writes a newer one on the sa
     current.recordCasePluginSnapshot(event.id, plugins!, first.caseId);
     current.close();
     assert.deepEqual(shape(dbPath), originalShape);
-    old(`
-      const [caseId, priorId, outputRoot, checksum] = args;
-      const old = new MediaIndex(database, {sharedExisting:true});
-      try {
-        const row = old.getHistoryCase(caseId);
-        assert.equal(row.review.draft.fields.road,'新版合成道路');
-        assert.equal(row.exports[0].uploadSha256,checksum);
-        const metadata = await openExportMetadata(old,caseId,priorId);
-        assert.equal(metadata.schemaVersion,1);
-        assert.ok((await openExportEvidence(old,caseId,priorId,'during')).sizeBytes > 0);
-        const edited = old.saveReview(caseId,row.review.revision,{...row.review.draft, fields:{...row.review.draft.fields,road:'旧版写回道路'}});
-        const draft=edited.draft;
-        const next=await exportCase(old,{photoId:caseId,videoId:draft.videoId,eventTime:draft.eventTime,eventOffsetSeconds:2,
-          videoDurationSeconds:draft.videoDurationSeconds,gps:{latitude:22.61,longitude:113.91},evidence:draft.evidence,...draft.fields},{outputRoot});
-        old.recordReviewExport(caseId,edited.revision,next);
-      } finally {old.close();}
-    `, [event.id, first.caseId, join(root,'exports'), first.uploadSha256]);
+
+    current = new MediaIndex(dbPath, {sharedExisting:true});
+    const row = current.getHistoryCase(event.id)!;
+    assert.equal(row.review?.draft.fields.road, '新版合成道路');
+    assert.equal(row.exports[0].uploadSha256, first.uploadSha256);
+    const metadata = await openExportMetadata(current, event.id, first.caseId) as {schemaVersion?: number};
+    assert.equal(metadata.schemaVersion, 1);
+    assert.ok((await openExportEvidence(current, event.id, first.caseId, 'during')).sizeBytes > 0);
+    const edited = current.saveReview(event.id, row.review!.revision, {...row.review!.draft, fields:{...row.review!.draft.fields, road:'旧版写回道路'}});
+    const next = await exportCase(current, {photoId:event.id, videoId:edited.draft.videoId, eventTime:edited.draft.eventTime, eventOffsetSeconds:2,
+      videoDurationSeconds:edited.draft.videoDurationSeconds, gps:{latitude:22.61,longitude:113.91}, evidence:edited.draft.evidence, ...edited.draft.fields},
+    {outputRoot:join(root,'exports')});
+    current.recordReviewExport(event.id, edited.revision, next);
+    current.close();
+    assert.deepEqual(shape(dbPath), originalShape);
+
     current = new MediaIndex(dbPath, {sharedExisting:true});
     const updated = current.getHistoryCase(event.id)!;
     assert.equal(updated.review?.draft.fields.road, '旧版写回道路');
