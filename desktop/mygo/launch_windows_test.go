@@ -68,15 +68,19 @@ func TestWindowsAppLaunchPathsPreventNestedProfile(t *testing.T) {
 		t.Fatal("expected nested profile under Windows app directory to be rejected")
 	}
 
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	separateProfile := filepath.Join(root, "profile")
 	gotRoot, gotProfile, err := appLaunchPaths(appDir, "", separateProfile, false)
 	if err != nil {
 		t.Fatalf("appLaunchPaths failed: %v", err)
 	}
-	if gotRoot != filepath.Join(appDir, "resources") {
+	if !strings.EqualFold(gotRoot, filepath.Join(resolvedRoot, "Dashcam Desk", "resources")) {
 		t.Fatalf("gotRoot = %q", gotRoot)
 	}
-	if !strings.EqualFold(gotProfile, separateProfile) {
-		t.Fatalf("gotProfile = %q, want %q", gotProfile, separateProfile)
+	if !strings.EqualFold(gotProfile, filepath.Join(resolvedRoot, "profile")) {
+		t.Fatalf("gotProfile = %q, want %q", gotProfile, filepath.Join(resolvedRoot, "profile"))
 	}
 }

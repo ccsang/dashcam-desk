@@ -231,7 +231,17 @@ jobs:
             sleep 5
           done
           [ "$created" -eq 1 ]
-          hdiutil verify "$DMG_PATH"
+          verified=0
+          for attempt in 1 2 3 4 5; do
+            sleep 2
+            if hdiutil verify "$DMG_PATH"; then
+              verified=1
+              break
+            fi
+            echo "hdiutil verify attempt $attempt failed, retrying..."
+            sleep 3
+          done
+          [ "$verified" -eq 1 ]
 
           if [ "${HAS_MAC_SIGNING:-false}" = "true" ]; then
             codesign --force --sign "$ACCIDANT_MYGO_SIGN_IDENTITY" --timestamp "$DMG_PATH"

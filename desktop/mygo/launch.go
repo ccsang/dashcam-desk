@@ -134,6 +134,9 @@ func resolveNodeExecutable(requested, toolPath string) (string, error) {
 }
 
 func appLaunchPaths(app, root, profile string, smoke bool) (string, string, error) {
+	if resolved, err := filepath.EvalSymlinks(app); err == nil {
+		app = resolved
+	}
 	if root == "" {
 		root = appResourcesDir(app)
 	}
