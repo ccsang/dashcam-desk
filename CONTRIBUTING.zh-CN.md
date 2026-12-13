@@ -97,3 +97,32 @@ pnpm lint
 - **严禁入库的内容**：真实行车记录仪素材、真实车牌号码、个人 GPS 轨迹、生产数据库文件、签名私钥及后台管理口令。
 - **受控插件独立维护**：需要审核激活码或涉及特定第三方提交接口的插件与后台服务统一维护在私有仓库中，编译后通过 `plugins.xxstudio.xyz` 发布签名扩展包，不合并进本公开仓库。
 - **核心保持通用**：禁止在宿主核心代码内硬编码特定城市的材料限制或第三方提交端点。
+
+---
+
+## 6. 自动构建与发布 Release
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动在 macOS Apple Silicon (`arm64`) 与 Intel (`amd64`) runner 上并行打包客户端（`.dmg` 与 `.zip`），生成 `SHA256SUMS` 与构建溯源凭证，采用「先 Draft 上传产物再一次性公开」的安全发布策略，并在配置了 Webhook 时自动发送 Discord 通知。
+
+### 触发方式
+
+- **安全干跑测试（不对外发布）**：在 GitHub Actions 页面手动运行 **Release** 工作流，保持 `publish` 为默认 `false`，即可验证打包并下载编译产物。
+- **正式发布新版本**：推送以 `v` 开头的版本 tag：
+  ```sh
+  git tag v0.2.0
+  git push origin v0.2.0
+  ```
+
+### 需要配置的 GitHub Actions Secrets
+
+在仓库 **Settings → Secrets and variables → Actions** 中按需配置（未配置证书时将自动降级为临时 ad-hoc 签名并跳过公证，仍可正常运行构建流程）：
+
+| Secret 名称 | 用途 | 是否必填 |
+| --- | --- | --- |
+| `MAC_CERTIFICATE_P12` | `Developer ID Application` 证书导出 `.p12` 后的 Base64 内容 | 可选（未配则降级 ad-hoc 签名） |
+| `MAC_CERTIFICATE_PASSWORD` | 导出 `.p12` 时设置的保护密码 | 配置 `MAC_CERTIFICATE_P12` 时必填 |
+| `APPLE_API_KEY_P8` | App Store Connect API `.p8` 私钥内容（原文或 Base64 均可），用于苹果公证 | 推荐（正式公证用） |
+| `APPLE_API_KEY_ID` | App Store Connect API Key ID | 与 `.p8` 配套 |
+| `APPLE_API_ISSUER` | App Store Connect Issuer ID (UUID) | 与 `.p8` 配套 |
+| `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` | 备选 Apple ID 专属密码公证方案（若不用 API Key） | 可选备选 |
+| `DISCORD_RELEASE_WEBHOOK_URL` | Discord 频道的 Release 通知 Webhook 地址 | 可选（未配则自动跳过） |

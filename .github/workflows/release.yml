@@ -1,0 +1,465 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (defaults to package.json version)'
+        required: false
+        type: string
+      publish:
+        description: 'Create/publish GitHub Release and send Discord notification (leave false for dry-run)'
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: 'Mark GitHub Release as prerelease'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.version || 'tag' }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+            SHOULD_PUBLISH="true"
+          else
+            RAW_VERSION="${INPUT_VERSION:-}"
+            if [ -z "$RAW_VERSION" ]; then
+              RAW_VERSION=$(node -e "const fs=require('fs'); console.log(JSON.parse(fs.readFileSync('package.json','utf8')).version);")
+            fi
+            VERSION="${RAW_VERSION#v}"
+            TAG="v${VERSION}"
+            if [ "${INPUT_PUBLISH:-false}" = "true" ]; then
+              SHOULD_PUBLISH="true"
+            else
+              SHOULD_PUBLISH="false"
+            fi
+          fi
+
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){1,2}(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release version: '$VERSION'"
+            exit 1
+          fi
+
+          if printf '%s' "$VERSION" | grep -q '-' || [ "${INPUT_PRERELEASE:-false}" = "true" ]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=$TAG version=$VERSION prerelease=$IS_PRERELEASE should_publish=$SHOULD_PUBLISH"
+
+  mac:
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    fail-fast: false
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            mach_arch: arm64
+          - os: macos-15-intel
+            arch: amd64
+            mach_arch: x86_64
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          cache-dependency-path: desktop/mygo/go.sum
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build local bundle
+        run: pnpm build:local
+
+      - name: Import Apple Developer ID certificate (optional)
+        env:
+          MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MAC_CERTIFICATE_P12:-}" ]; then
+            echo "::warning::MAC_CERTIFICATE_P12 is not configured. Falling back to ad-hoc signing and skipping notarization."
+            echo "HAS_MAC_SIGNING=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/dashcam-release.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          P12_PATH="$RUNNER_TEMP/cert.p12"
+
+          printf '%s' "$MAC_CERTIFICATE_P12" | base64 --decode > "$P12_PATH"
+          chmod 600 "$P12_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "${MAC_CERTIFICATE_PASSWORD:-}" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          IDENTITY_LINES=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep 'Developer ID Application:' || true)
+          IDENTITY_COUNT=$(printf '%s\n' "$IDENTITY_LINES" | grep -c 'Developer ID Application:' || true)
+          if [ "$IDENTITY_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 'Developer ID Application' identity in imported .p12, found $IDENTITY_COUNT."
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true
+            exit 1
+          fi
+
+          SIGN_HASH=$(printf '%s\n' "$IDENTITY_LINES" | sed -E 's/^[[:space:]]*[0-9]+\)[[:space:]]+([A-Fa-f0-9]{40})[[:space:]]+"([^"]+)".*/\1/')
+          SIGN_NAME=$(printf '%s\n' "$IDENTITY_LINES" | sed -E 's/^[[:space:]]*[0-9]+\)[[:space:]]+([A-Fa-f0-9]{40})[[:space:]]+"([^"]+)".*/\2/')
+          echo "Imported signing identity: $SIGN_NAME ($SIGN_HASH)"
+          echo "ACCIDANT_MYGO_SIGN_IDENTITY=$SIGN_HASH" >> "$GITHUB_ENV"
+          echo "HAS_MAC_SIGNING=true" >> "$GITHUB_ENV"
+
+      - name: Package macOS application
+        env:
+          ACCIDANT_DESKTOP_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_MACH_ARCH: ${{ matrix.mach_arch }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/out"
+          mkdir -p "$OUT_DIR"
+
+          if [ "${HAS_MAC_SIGNING:-false}" = "true" ]; then
+            node desktop/mygo/package.mjs --production "$OUT_DIR"
+          else
+            node desktop/mygo/package.mjs --production --allow-adhoc "$OUT_DIR"
+          fi
+
+          APP_PATH="$OUT_DIR/证据台 MyGo.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Packaged bundle not found at $APP_PATH"
+            exit 1
+          fi
+
+          ACTUAL_ARCH=$(file "$APP_PATH/Contents/MacOS/evidence-mygo")
+          echo "Binary architecture: $ACTUAL_ARCH"
+          if ! printf '%s' "$ACTUAL_ARCH" | grep -q "$TARGET_MACH_ARCH"; then
+            echo "::error::Expected binary architecture $TARGET_MACH_ARCH, got: $ACTUAL_ARCH"
+            exit 1
+          fi
+
+          PLIST_VERSION=$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Contents/Info.plist")
+          PLIST_ID=$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Contents/Info.plist")
+          echo "Bundle ID: $PLIST_ID, Version: $PLIST_VERSION"
+          [ "$PLIST_VERSION" = "$ACCIDANT_DESKTOP_BUILD_VERSION" ]
+          [ "$PLIST_ID" = "com.accidant.desktop.mygo" ]
+          [ -f "$APP_PATH/Contents/Resources/dist/local/server.mjs" ]
+
+      - name: Create DMG, sign, notarize, and archive ZIP
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/out/证据台 MyGo.app"
+          ARTIFACTS_DIR="$RUNNER_TEMP/artifacts"
+          DMG_STAGING="$RUNNER_TEMP/dmg-staging"
+          DMG_NAME="dashcam-desk-v${RELEASE_VERSION}-darwin-${TARGET_ARCH}.dmg"
+          ZIP_NAME="dashcam-desk-v${RELEASE_VERSION}-darwin-${TARGET_ARCH}.zip"
+          DMG_PATH="$ARTIFACTS_DIR/$DMG_NAME"
+          ZIP_PATH="$ARTIFACTS_DIR/$ZIP_NAME"
+
+          mkdir -p "$ARTIFACTS_DIR" "$DMG_STAGING"
+          cp -R "$APP_PATH" "$DMG_STAGING/"
+          ln -sfn /Applications "$DMG_STAGING/Applications"
+
+          STAGING_KB=$(du -sk "$DMG_STAGING" | awk '{print $1}')
+          DMG_MB=$(( (STAGING_KB * 130 / 100) / 1024 + 64 ))
+
+          created=0
+          for attempt in 1 2 3 4 5; do
+            rm -f "$DMG_PATH"
+            if hdiutil create -volname "Dashcam Desk" -srcfolder "$DMG_STAGING" -ov -format UDZO -size "${DMG_MB}m" "$DMG_PATH"; then
+              created=1
+              break
+            fi
+            echo "hdiutil create attempt $attempt failed, retrying..."
+            sleep 5
+          done
+          [ "$created" -eq 1 ]
+          hdiutil verify "$DMG_PATH"
+
+          if [ "${HAS_MAC_SIGNING:-false}" = "true" ]; then
+            codesign --force --sign "$ACCIDANT_MYGO_SIGN_IDENTITY" --timestamp "$DMG_PATH"
+            codesign --verify --verbose=2 "$DMG_PATH"
+
+            NOTARIZED=false
+            if [ -n "${APPLE_API_KEY_P8:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+              P8_PATH="$RUNNER_TEMP/AuthKey.p8"
+              if printf '%s' "$APPLE_API_KEY_P8" | grep -q 'BEGIN PRIVATE KEY'; then
+                printf '%s\n' "$APPLE_API_KEY_P8" > "$P8_PATH"
+              else
+                printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$P8_PATH"
+              fi
+              chmod 600 "$P8_PATH"
+              xcrun notarytool submit "$DMG_PATH" --key "$P8_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --timeout 30m
+              NOTARIZED=true
+            elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+              xcrun notarytool submit "$DMG_PATH" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 30m
+              NOTARIZED=true
+            else
+              echo "::warning::Apple notarization credentials are not configured; skipping notarization."
+            fi
+
+            if [ "$NOTARIZED" = "true" ]; then
+              stapled_dmg=0
+              for attempt in 1 2 3 4 5; do
+                if xcrun stapler staple "$DMG_PATH"; then
+                  stapled_dmg=1
+                  break
+                fi
+                sleep 15
+              done
+              [ "$stapled_dmg" -eq 1 ]
+              spctl -a -t open --context context:primary-signature -vv "$DMG_PATH"
+
+              for attempt in 1 2 3; do
+                if xcrun stapler staple "$APP_PATH"; then
+                  break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                  echo "::warning::Could not staple ticket directly onto .app (DMG is stapled)."
+                else
+                  sleep 10
+                fi
+              done
+              spctl -a -t exec -vv "$APP_PATH" || true
+            fi
+          fi
+
+          ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
+          ls -lh "$ARTIFACTS_DIR"
+
+      - name: Cleanup signing credentials
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/dashcam-release.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dashcam-desk-darwin-${{ matrix.arch }}
+          path: ${{ runner.temp }}/artifacts/*
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, mac]
+    if: ${{ !cancelled() && needs.mac.result == 'success' && needs.prepare.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C ls -1 | grep -v '^SHA256SUMS$' | sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+
+      - name: Prepare release notes and latest flag
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          NOTES_PATH="$RUNNER_TEMP/release-notes.md"
+
+          GENERATED=$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$GITHUB_SHA" \
+            --jq '.body' 2>/dev/null || echo "")
+
+          if [ -z "$GENERATED" ]; then
+            GENERATED="Release ${TAG} for Dashcam Desk."
+          fi
+
+          GENERATED="$GENERATED" NOTES_PATH="$NOTES_PATH" node -e '
+            const fs = require("node:fs");
+            const v = process.env.VERSION;
+            const body = [
+              process.env.GENERATED.trim(),
+              "",
+              "---",
+              "",
+              "### Downloads (macOS)",
+              "",
+              `- **Apple Silicon (M1-M4)**: \`dashcam-desk-v${v}-darwin-arm64.dmg\` / \`.zip\``,
+              `- **Intel Mac**: \`dashcam-desk-v${v}-darwin-amd64.dmg\` / \`.zip\``,
+              "",
+              "#### Runtime Prerequisites",
+              "",
+              "Make sure `node` (>= 22), `ffmpeg`, and `exiftool` are installed:",
+              "",
+              "```sh",
+              "brew install node ffmpeg exiftool",
+              "```",
+              "",
+              "#### Verify Checksums",
+              "",
+              "```sh",
+              "shasum -a 256 -c SHA256SUMS",
+              "```",
+              "",
+            ].join("\n");
+            fs.writeFileSync(process.env.NOTES_PATH, body);
+          '
+
+          MAKE_LATEST="false"
+          if [ "$IS_PRERELEASE" != "true" ]; then
+            HIGHEST=$(git tag -l 'v*' | grep -v '-' | sort -V | tail -n 1 || true)
+            if [ -z "$HIGHEST" ] || [ "$(printf '%s\n%s\n' "$HIGHEST" "$TAG" | sort -V | tail -n 1)" = "$TAG" ]; then
+              MAKE_LATEST="true"
+            fi
+          fi
+
+          echo "notes_path=$NOTES_PATH" >> "$GITHUB_OUTPUT"
+          echo "make_latest=$MAKE_LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: Upload assets to draft GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Dashcam Desk ${{ needs.prepare.outputs.tag }}
+          body_path: ${{ steps.notes.outputs.notes_path }}
+          draft: true
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          files: dist/*
+          fail_on_unmatched_files: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          MAKE_LATEST: ${{ steps.notes.outputs.make_latest }}
+        run: |
+          set -euo pipefail
+          published=0
+          for attempt in 1 2 3; do
+            if gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$MAKE_LATEST"; then
+              published=1
+              break
+            fi
+            sleep 15
+          done
+          [ "$published" -eq 1 ]
+
+      - name: Send Discord release notification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          NOTES_PATH: ${{ steps.notes.outputs.notes_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DISCORD_WEBHOOK:-}" ]; then
+            echo "DISCORD_RELEASE_WEBHOOK_URL is not configured; skipping Discord notification."
+            exit 0
+          fi
+
+          RELEASE_URL=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url' || echo "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}")
+          ASSETS_LIST=$(cd dist && ls -1 | paste -sd ', ' -)
+          TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          PAYLOAD=$(RELEASE_URL="$RELEASE_URL" ASSETS_LIST="$ASSETS_LIST" TIMESTAMP="$TIMESTAMP" node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(process.env.NOTES_PATH, "utf8").trim();
+            const desc = raw.length > 1600 ? raw.slice(0, 1600) + "..." : raw;
+            console.log(JSON.stringify({
+              embeds: [{
+                title: `Dashcam Desk ${process.env.TAG} Released`,
+                url: process.env.RELEASE_URL,
+                description: desc,
+                color: 5793266,
+                fields: [
+                  { name: "Repository", value: process.env.GITHUB_REPOSITORY, inline: true },
+                  { name: "Artifacts", value: process.env.ASSETS_LIST, inline: false },
+                ],
+                timestamp: process.env.TIMESTAMP,
+              }],
+            }));
+          ')
+
+          sent=0
+          for attempt in 1 2 3; do
+            if curl -fsS -H 'Content-Type: application/json' -d "$PAYLOAD" "$DISCORD_WEBHOOK"; then
+              sent=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$sent" -ne 1 ]; then
+            echo "::warning::Failed to send Discord notification after 3 attempts."
+          fi

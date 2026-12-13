@@ -6,18 +6,21 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseSigningIdentities } from '../../scripts/desktop-signing.mjs';
+import { resolveBundleVersion, resolveSigningMode } from './package-options.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const usage = '用法（macOS）：node desktop/mygo/package.mjs [--production [--shared-database 旧数据库绝对路径] [--plate-data 车牌识别数据目录绝对路径]] [输出目录]';
-const { values: { production, 'shared-database': sharedDatabase, 'plate-data': plateData }, positionals } = parseArgs({
+const usage = '用法（macOS）：node desktop/mygo/package.mjs [--production [--allow-adhoc] [--shared-database 旧数据库绝对路径] [--plate-data 车牌识别数据目录绝对路径]] [输出目录]';
+const { values: { production, 'allow-adhoc': allowAdhoc, 'shared-database': sharedDatabase, 'plate-data': plateData }, positionals } = parseArgs({
   options: {
     production: { type: 'boolean', default: false },
+    'allow-adhoc': { type: 'boolean', default: false },
     'shared-database': { type: 'string' },
     'plate-data': { type: 'string' },
   },
   allowPositionals: true,
 });
 if (process.platform !== 'darwin' || positionals.length > 1) throw Error(usage);
+if (allowAdhoc && !production) throw Error('--allow-adhoc 仅适用于 --production。');
 
 let sharedDatabasePath;
 if (sharedDatabase !== undefined) {
@@ -49,13 +52,11 @@ if (plateData !== undefined) {
 const name = production ? '证据台 MyGo' : '证据台 MyGo 试用版';
 const bundleId = production ? 'com.accidant.desktop.mygo' : 'com.accidant.desktop.mygo.trial';
 const requestedIdentity = process.env.ACCIDANT_MYGO_SIGN_IDENTITY?.trim();
-const productionSigning = production ? findProductionSigning(requestedIdentity) : null;
-const signingIdentity = productionSigning?.identity ?? (requestedIdentity || '-');
+const signingMode = resolveSigningMode({ production, allowAdhoc, requestedIdentity });
+const productionSigning = signingMode.requireCertificate ? findProductionSigning(signingMode.requested) : null;
+const signingIdentity = productionSigning?.identity ?? (signingMode.requested || '-');
 
 function findProductionSigning(requested) {
-  if (!requested || requested === '-') {
-    throw Error('MyGo 正式版需要通过 ACCIDANT_MYGO_SIGN_IDENTITY 指定本机代码签名证书。');
-  }
   const identities = parseSigningIdentities(execFileSync('/usr/bin/security', [
     'find-identity', '-v', '-p', 'codesigning',
   ], { encoding: 'utf8', timeout: 10_000 }));
@@ -191,8 +192,11 @@ async function packageApp(output) {
     const nativeBindings = await copyServerDependencies(join(resources, 'dist/local/node_modules'));
     await cp(join(root, 'desktop/mygo/assets/app-icon.icns'), join(resources, 'app-icon.icns'));
     await writeFile(join(resources, 'package.json'), '{"type":"module"}\n');
-    const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-    if (!/^\d+(?:\.\d+){0,2}$/u.test(version)) throw Error('本机试用包版本无效。');
+    const { version: packageVersion } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const { shortVersion, bundleVersion } = resolveBundleVersion(
+      packageVersion,
+      process.env.ACCIDANT_DESKTOP_BUILD_VERSION,
+    );
     await writeFile(join(contents, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -203,8 +207,8 @@ async function packageApp(output) {
   <key>CFBundleIdentifier</key><string>${bundleId}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${version}</string>
-  <key>CFBundleVersion</key><string>${version}</string>
+  <key>CFBundleShortVersionString</key><string>${shortVersion}</string>
+  <key>CFBundleVersion</key><string>${bundleVersion}</string>
   <key>CFBundleIconFile</key><string>app-icon.icns</string>
 </dict>
 </plist>
