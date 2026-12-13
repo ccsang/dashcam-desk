@@ -20,6 +20,18 @@ func makeExecFile(t *testing.T, path string) {
 	}
 }
 
+func filterHomeToolPath(toolPath, home string) string {
+	prefix := filepath.Clean(home) + string(filepath.Separator)
+	var filtered []string
+	for _, dir := range filepath.SplitList(toolPath) {
+		clean := filepath.Clean(dir)
+		if clean == filepath.Clean(home) || strings.HasPrefix(clean, prefix) {
+			filtered = append(filtered, dir)
+		}
+	}
+	return strings.Join(filtered, string(os.PathListSeparator))
+}
+
 func TestBuildAppToolPathAndResolveFnmDefault(t *testing.T) {
 	home := t.TempDir()
 	fnmNode := filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin", "node")
@@ -30,7 +42,7 @@ func TestBuildAppToolPathAndResolveFnmDefault(t *testing.T) {
 	if dirs[0] != "/opt/homebrew/bin" {
 		t.Fatalf("expected /opt/homebrew/bin first, got %v", dirs)
 	}
-	resolved, err := resolveNodeExecutable("node", toolPath)
+	resolved, err := resolveNodeExecutable("node", filterHomeToolPath(toolPath, home))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -47,7 +59,7 @@ func TestResolveNewestNvmNodeVersion(t *testing.T) {
 	makeExecFile(t, newNode)
 
 	toolPath := buildAppToolPath(home, "")
-	resolved, err := resolveNodeExecutable("node", toolPath)
+	resolved, err := resolveNodeExecutable("node", filterHomeToolPath(toolPath, home))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
