@@ -127,8 +127,17 @@ jobs:
 
       - name: Build minimal FFmpeg (macOS)
         if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
         run: |
-          brew install nasm cmake pkgconf
+          NEED_BREW=""
+          command -v nasm >/dev/null 2>&1 || NEED_BREW="$NEED_BREW nasm"
+          command -v cmake >/dev/null 2>&1 || NEED_BREW="$NEED_BREW cmake"
+          command -v pkg-config >/dev/null 2>&1 || NEED_BREW="$NEED_BREW pkgconf"
+          if [ -n "$NEED_BREW" ]; then
+            brew install $NEED_BREW
+          fi
           bash scripts/build-minimal-ffmpeg.sh ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
 
       - name: Verify minimal FFmpeg (macOS)
@@ -357,24 +366,6 @@ jobs:
 
       - name: Build local bundle
         run: pnpm build:local
-
-      - name: Cache minimal FFmpeg (macOS)
-        id: cache-ffmpeg
-        uses: actions/cache@v4
-        with:
-          path: .data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg
-          key: minimal-ffmpeg-darwin-${{ matrix.mach_arch }}-${{ hashFiles('scripts/build-minimal-ffmpeg.sh') }}
-
-      - name: Build minimal FFmpeg (macOS)
-        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
-        run: |
-          brew install nasm cmake pkgconf
-          bash scripts/build-minimal-ffmpeg.sh ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
-
-      - name: Verify minimal FFmpeg (macOS)
-        run: |
-          ls -lh ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
-          node scripts/verify-minimal-ffmpeg.mjs ".data/runtime/darwin-${{ matrix.mach_arch }}/ffmpeg"
 
       - name: Cache minimal FFmpeg (Windows)
         id: cache-win-ffmpeg

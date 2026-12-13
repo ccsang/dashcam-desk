@@ -72,6 +72,7 @@ popd >/dev/null
 # 2. Build static libx265 (8-bit, no CLI, no shared libs)
 echo "==> Cloning & building static libx265 ($X265_REF)"
 git clone --depth 1 --branch "$X265_REF" https://bitbucket.org/multicoreware/x265_git.git "$WORK_DIR/src/x265"
+sed -i.bak -E 's/(cmake_policy\(SET CMP[0-9]+[[:space:]]+)OLD\)/\1NEW)/g' "$WORK_DIR/src/x265/source/CMakeLists.txt"
 mkdir -p "$WORK_DIR/src/x265/build-static"
 pushd "$WORK_DIR/src/x265/build-static" >/dev/null
 X265_CMAKE_ARGS=(
