@@ -6,15 +6,19 @@ import { publicHttpsOrigin } from './manifest.ts';
 import { isDesktopTest } from '../runtime/desktop-test.ts';
 
 const MAX_RESPONSE_BYTES = 48 * 1024;
-const denied = new BlockList();
+const deniedV4 = new BlockList();
+// Desktop TUN/Fake-IP proxies (e.g. Clash/Mihomo/Surge/Sing-Box) use RFC 2544 198.18.0.0/15;
+// IP literals are still rejected by publicHttpsOrigin and loopback/private/link-local/CGNAT/multicast + TLS stay strict.
 for (const [ip, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
   ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
-  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
-] as const) denied.addSubnet(ip, prefix);
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
+] as const) deniedV4.addSubnet(ip, prefix, 'ipv4');
+// Keep IPv6 rules in a separate BlockList so ::ffff:0:0/96 does not match regular IPv4 lookups.
+const deniedV6 = new BlockList();
 for (const [ip, prefix] of [
   ['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['::ffff:0:0', 96],
-] as const) denied.addSubnet(ip, prefix, 'ipv6');
+] as const) deniedV6.addSubnet(ip, prefix, 'ipv6');
 
 export interface HostTransportOptions {
   secretBindings?: readonly SecretBinding[];
@@ -26,8 +30,8 @@ export interface HostTransportOptions {
 export function isDeniedAddress(address: string): boolean {
   const clean = address.replace(/^\[|\]$/gu, '').split('%')[0];
   const family = isIP(clean);
-  if (family === 4) return denied.check(clean, 'ipv4');
-  if (family === 6) return denied.check(clean, 'ipv6');
+  if (family === 4) return deniedV4.check(clean, 'ipv4');
+  if (family === 6) return deniedV6.check(clean, 'ipv6');
   return true;
 }
 

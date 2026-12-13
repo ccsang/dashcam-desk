@@ -10,6 +10,8 @@ import { test } from 'node:test';
 import yazl from 'yazl';
 import type { DesktopPluginManifest } from '../lib/plugins/contracts.ts';
 import { PluginCatalogService } from '../lib/plugins/catalog.ts';
+import { isDeniedAddress } from '../lib/plugins/host-transport.ts';
+import { publicHttpsOrigin } from '../lib/plugins/manifest.ts';
 import { packageHash, readPackageFiles } from '../lib/plugins/package-files.ts';
 import { PluginRegistry } from '../lib/plugins/registry.ts';
 import { canonicalCatalogPayload, canonicalPackagePayload } from '../lib/plugins/signature.ts';
@@ -438,4 +440,20 @@ void test('AC-5/AC-6/D6-INV-2: signed HTTPS catalog, signature & permission gate
     server.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+void test('SSRF guard keeps private/loopback/link-local ranges blocked while permitting TUN Fake-IP resolution', () => {
+  assert.equal(isDeniedAddress('1.1.1.1'), false);
+  assert.equal(isDeniedAddress('198.18.16.183'), false);
+  assert.equal(isDeniedAddress('2606:4700:4700::1111'), false);
+  assert.equal(isDeniedAddress('127.0.0.1'), true);
+  assert.equal(isDeniedAddress('10.0.0.1'), true);
+  assert.equal(isDeniedAddress('169.254.169.254'), true);
+  assert.equal(isDeniedAddress('172.16.0.1'), true);
+  assert.equal(isDeniedAddress('192.168.1.1'), true);
+  assert.equal(isDeniedAddress('::1'), true);
+  assert.equal(isDeniedAddress('fc00::1'), true);
+  assert.equal(isDeniedAddress('::ffff:127.0.0.1'), true);
+  assert.equal(isDeniedAddress('::ffff:1.1.1.1'), true);
+  assert.throws(() => publicHttpsOrigin('https://198.18.16.183'), /公网 HTTPS origin/);
 });
