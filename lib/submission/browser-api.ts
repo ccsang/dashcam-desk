@@ -2,7 +2,8 @@ import type {
   ManualArchiveJob,
   ManualArchivePreview,
 } from '../history/archive-queue';
-import type { SessionCheckResult } from './check-session';
+import type { SessionCheckResult, SessionProfilePreview } from './check-session';
+import type { TransportOnboardingSpec } from '../plugins/contracts';
 import type { TokenWatchState } from './local-token-monitor';
 import type { SubmissionJob } from './types';
 import type { PlatformViolationType } from './catalog';
@@ -18,19 +19,30 @@ export type SubmissionPreview = {
   type?: PlatformViolationType;
   deadline: string | null;
 };
+export interface TransportOnboardingInfo {
+  pluginId: string;
+  displayName: string;
+  supportsLocalRead: boolean;
+  supportsClearLocal: boolean;
+  onboarding: TransportOnboardingSpec | null;
+}
 export interface SubmissionApiResult {
   jobs: SubmissionJob[];
   archiveJobs?: ManualArchiveJob[];
   archiveProgressDismissals?: ArchiveProgressDismissals;
   archivePreview?: ManualArchivePreview[];
   check?: SessionCheckResult & { profileReady?: boolean };
+  sourcePath?: string | null;
+  logs?: string[];
+  profilesRoot?: string | null;
   ok?: boolean;
   profileSaved?: boolean;
   localReadProblem?: string | null;
   localReadError?: { code: string; message: string } | null;
   preview?: SubmissionPreview[];
   transportAvailable?: boolean;
-  auth: { ready: boolean; profileReady?: boolean };
+  transportOnboarding?: TransportOnboardingInfo | null;
+  auth: { ready: boolean; profileReady?: boolean; profilePreview?: SessionProfilePreview | null };
   tokenWatch?: TokenWatchState;
   tokenView?: SubmissionTokenView;
   removed?: number;

@@ -44,6 +44,27 @@ const secretBindingSchema = object({
 const forbiddenSecretHeaders = new Set([
   'host', 'cookie', 'set-cookie', 'content-length', 'transfer-encoding', 'connection', 'proxy-authorization',
 ]);
+const onboardingStepSchema = object({
+  title: text(80),
+  detail: text(320),
+  emphasis: text(240),
+}, ['title', 'detail']);
+const onboardingPathHintSchema = object({
+  platform: {enum: ['darwin', 'win32']},
+  label: text(80),
+  path: text(320),
+  pasteShortcut: text(40),
+  note: text(240),
+}, ['platform', 'label', 'path']);
+const onboardingSchema = object({
+  prereqTitle: text(120),
+  prereqSteps: {type: 'array', items: onboardingStepSchema, minItems: 1, maxItems: 8},
+  prereqWarnings: {type: 'array', items: text(320), maxItems: 8},
+  pathHints: {type: 'array', items: onboardingPathHintSchema, maxItems: 6},
+  postSuccessTips: {type: 'array', items: text(320), maxItems: 8},
+  supportsDirectoryPick: {type: 'boolean'},
+  supportsAutoProfile: {type: 'boolean'},
+}, ['prereqSteps']);
 const binaryMapSchema = object({
   'darwin-arm64': text(160),
   'darwin-x64': text(160),
@@ -72,6 +93,7 @@ const validate = ajv.compile<DesktopPluginManifest>(object({
   capabilities: {...list({enum: geoCapabilities}, 2), minItems: 1}, coordinateSystem: {enum: coordinateSystems}, needsNetwork: {type: 'boolean'},
   stages: {...list({enum: plateStages}, 4), minItems: 1}, supportsRangeScan: {type: 'boolean'}, consumesImage: {type: 'boolean'},
   materialSpec: materialSpecSchema,
+  onboarding: onboardingSchema,
 }, ['id', 'name', 'version', 'hostApi', 'runtime', 'provides', 'configSchema']));
 
 export function compareVersions(left: string, right: string): number {
@@ -160,7 +182,8 @@ export function validateManifest(
   if ((geo !== Boolean(value.capabilities && value.coordinateSystem)) || (!geo && (value.capabilities || value.coordinateSystem)) ||
       (plate !== Boolean(value.stages)) || (plate && (value.supportsRangeScan === undefined || value.consumesImage === undefined)) ||
       (value.supportsRangeScan && !value.stages?.some(stage => stage === 'full-frame' || stage === 'scene-ocr')) ||
-      (!material && value.materialSpec !== undefined) || (external && material && !value.materialSpec))
+      (!material && value.materialSpec !== undefined) || (external && material && !value.materialSpec) ||
+      (!transport && value.onboarding !== undefined))
     throw new Error('插件能力与扩展点声明不匹配。');
   if (value.materialSpec?.minDurationSeconds !== undefined && value.materialSpec.maxDurationSeconds !== undefined &&
       value.materialSpec.minDurationSeconds > value.materialSpec.maxDurationSeconds)

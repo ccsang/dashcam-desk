@@ -4,7 +4,7 @@ import { amapPluginId, amapSecretSlot } from '../lib/plugins/legacy-geo.ts';
 import type { SourceDevice, PluginRef } from '../lib/plugins/contracts.ts';
 import type { PluginRegistry } from '../lib/plugins/registry.ts';
 import { PluginCatalogService } from '../lib/plugins/catalog.ts';
-import type { DesktopExtensionPoint } from '../lib/plugins/contracts.ts';
+import type { DesktopExtensionPoint, LocalTokenReadResult } from '../lib/plugins/contracts.ts';
 import type { PluginSnapshot } from '../lib/plugins/reconciler.ts';
 import { resolveSourceForCase, sourceCandidates } from '../lib/plugins/source-router.ts';
 import { ID_PATTERN } from '../lib/plugins/manifest.ts';
@@ -1007,8 +1007,31 @@ export function installRoutes(
   cleanupTimer.unref();
   const firstCleanupTimer = setTimeout(cleanExpired, 30_000);
   firstCleanupTimer.unref();
-  const readLocalTransportToken = async (): Promise<string> => {
+  let customCredentialProfilesRoot: string | undefined;
+  const activeTransportOnboarding = () => {
+    if (!plugins) return null;
+    const { snapshot, release } = plugins.capture();
+    try {
+      const targetId = plugins.defaultBindings()['platform.material@1'];
+      const transports = snapshot.providers('platform.transport@1');
+      const entry = (targetId ? transports.find(item => item.capability.materialId === targetId) : undefined)
+        ?? transports[0];
+      if (!entry) return null;
+      return {
+        pluginId: entry.ref.id,
+        displayName: entry.capability.displayName ?? entry.ref.name,
+        supportsLocalRead: Boolean(entry.capability.readLocalToken),
+        supportsClearLocal: Boolean(entry.capability.clearLocalToken),
+        onboarding: entry.capability.onboarding ?? null,
+      };
+    } finally {
+      release();
+    }
+  };
+  const readLocalTransportRecord = async (profilesRootOverride?: string): Promise<LocalTokenReadResult> => {
     if (!plugins) throw new Error('尚未加载插件服务，请手动输入登录态。');
+    const targetRoot = profilesRootOverride ?? customCredentialProfilesRoot;
+    if (targetRoot) await assertDesktopTestPath(targetRoot);
     const { snapshot, release } = plugins.capture();
     try {
       const targetId = plugins.defaultBindings()['platform.material@1'];
@@ -1016,23 +1039,44 @@ export function installRoutes(
       const entry = (targetId ? transports.find(item => item.capability.materialId === targetId && item.capability.readLocalToken) : undefined)
         ?? transports.find(item => item.capability.readLocalToken);
       if (!entry?.capability.readLocalToken) throw new Error('当前提交插件不支持自动读取本机登录态，请手动输入。');
-      const rec = await entry.capability.readLocalToken();
-      if (rec.status !== 'found' || !rec.token) {
-        throw new Error(rec.message || (rec.status === 'deleted' ? '本机登录态已被清除，请重新登录后读取。' : '尚未检测到本机登录态。'));
+      let rec: LocalTokenReadResult;
+      try {
+        rec = await entry.capability.readLocalToken(targetRoot ? { profilesRoot: targetRoot } : undefined);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '读取本机登录态失败。';
+        if (/PermissionError|denied access/iu.test(message)) {
+          throw new HttpError(403, 'wechat_access_denied', message);
+        }
+        throw error;
       }
-      return rec.token;
+      if (profilesRootOverride) customCredentialProfilesRoot = profilesRootOverride;
+      return rec;
     } finally {
       release();
     }
   };
-  const refreshSubmissionToken = async (): Promise<{code:string;message:string} | null> => {
+  const readLocalTransportToken = async (): Promise<string> => {
+    const rec = await readLocalTransportRecord();
+    if (rec.status !== 'found' || !rec.token) {
+      throw new Error(rec.message || (rec.status === 'deleted' ? '本机登录态已被清除，请重新登录后读取。' : '尚未检测到本机登录态。'));
+    }
+    return rec.token;
+  };
+  const refreshSubmissionToken = async (profilesRootOverride?: string): Promise<{code:string;message:string} | null> => {
     try {
-      const token = await readLocalTransportToken();
-      const check = await submissions.checkLocalToken(token);
+      const rec = await readLocalTransportRecord(profilesRootOverride);
+      if (rec.status !== 'found' || !rec.token) {
+        submissions.discardLocalToken();
+        return { code: 'submission_error', message: rec.message || (rec.status === 'deleted' ? '本机登录态已被清除，请重新登录后读取。' : '尚未检测到本机登录态。') };
+      }
+      const check = await submissions.checkLocalToken(rec.token, rec.userInfo);
       return check.status === 'valid' ? null : { code: 'session_invalid', message: check.message };
     } catch (error) {
       submissions.discardLocalToken();
-      return { code: 'submission_error', message: error instanceof Error ? error.message : '无法读取本机登录态。' };
+      return {
+        code: error instanceof HttpError ? error.code : 'submission_error',
+        message: error instanceof Error ? error.message : '无法读取本机登录态。',
+      };
     }
   };
   const tokenMonitor = new LocalTokenMonitor(
@@ -1268,7 +1312,7 @@ export function installRoutes(
       if(request.headers.origin && request.headers.origin!==`http://${request.headers.host}`){sendJson(response,403,{error:{message:'不允许跨站提交请求。'}});return;}
       void(async()=>{
         const path=url.pathname;
-        if(path==='/api/local/submission-queue'&&method==='GET')return {jobs:submissions.list(),archiveJobs:manualArchives.list(),archiveProgressDismissals:manualArchives.progressDismissals(),auth:submissions.auth(),transportAvailable:submissions.transportAvailable(),tokenWatch:tokenMonitor.status()};
+        if(path==='/api/local/submission-queue'&&method==='GET')return {jobs:submissions.list(),archiveJobs:manualArchives.list(),archiveProgressDismissals:manualArchives.progressDismissals(),auth:submissions.auth(),transportAvailable:submissions.transportAvailable(),transportOnboarding:activeTransportOnboarding(),tokenWatch:tokenMonitor.status()};
         if(path==='/api/local/submission-queue/session'&&method==='DELETE'){submissions.clearSession();return {ok:true};}
         if(method!=='POST')throw new HttpError(405,'method_not_allowed','不支持的操作。');
         const body=recordBody(await readJsonBody(request)) as Record<string,unknown>;
@@ -1289,7 +1333,7 @@ export function installRoutes(
           try {
             const entry = snapshot.providers('platform.transport@1').find(item => item.capability.clearLocalToken);
             if (!entry?.capability.clearLocalToken) throw new HttpError(409, 'transport_unsupported', '当前提交插件不支持清理本机登录态。');
-            result = await entry.capability.clearLocalToken();
+            result = await entry.capability.clearLocalToken(customCredentialProfilesRoot ? { profilesRoot: customCredentialProfilesRoot } : undefined);
           } finally { release(); }
           tokenMonitor.stop();
           submissions.pauseForTokenRefresh();
@@ -1301,12 +1345,38 @@ export function installRoutes(
           return {check:await submissions.checkSession(body.session,body.token,'manual')};
         }
         if(path==='/api/local/submission-queue/session/local-check'){
-          try {const token=await readLocalTransportToken();return {check:await submissions.checkLocalToken(token)};}
-          catch(error){submissions.discardLocalToken();throw error;}
+          const requestedRoot=typeof body.profilesRoot==='string'&&body.profilesRoot.trim()?body.profilesRoot.trim():undefined;
+          try {
+            const rec=await readLocalTransportRecord(requestedRoot);
+            if(rec.status!=='found'||!rec.token){
+              submissions.discardLocalToken();
+              const auth=submissions.auth();
+              return {
+                check:{
+                  status:'missing' as const,
+                  message:rec.message||(rec.status==='deleted'?'本机登录态已被清除，请按第 1 步操作后重新读取。':'尚未检测到本机登录态，请先完成第 1 步操作后再试。'),
+                  checkedAt:new Date().toISOString(),
+                  profileReady:auth.profileReady,
+                  autoProfileReady:false,
+                  profilePreview:auth.profilePreview,
+                },
+                sourcePath:rec.sourcePath??null,
+                logs:rec.logs??[],
+                profilesRoot:customCredentialProfilesRoot??null,
+              };
+            }
+            return {
+              check:await submissions.checkLocalToken(rec.token,rec.userInfo),
+              sourcePath:rec.sourcePath??null,
+              logs:rec.logs??[],
+              profilesRoot:customCredentialProfilesRoot??null,
+            };
+          } catch(error){submissions.discardLocalToken();throw error;}
         }
         if(path==='/api/local/submission-queue/session/token'){
-          if(body.token===undefined){const problem=await refreshSubmissionToken();if(problem)throw new HttpError(400,problem.code,problem.message);}
-          return {ok:true,check:await submissions.updateToken(body.token)};
+          const requestedRoot=typeof body.profilesRoot==='string'&&body.profilesRoot.trim()?body.profilesRoot.trim():undefined;
+          if(body.token===undefined){const problem=await refreshSubmissionToken(requestedRoot);if(problem)throw new HttpError(400,problem.code,problem.message);}
+          return {ok:true,check:await submissions.updateToken(body.token,{useDiscoveredProfile:body.useDiscoveredProfile===true})};
         }
         if(path==='/api/local/submission-queue/session'){
           const useLocal=body.useLocalToken===true;

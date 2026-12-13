@@ -56,6 +56,7 @@ import type {
 import {
   submissionApi as api,
   type SubmissionPreview,
+  type TransportOnboardingInfo,
 } from '../lib/submission/browser-api';
 import { SubmissionLoginDialog } from './submission-login-dialog';
 import { SubmissionTokenViewer } from './submission-token-viewer';
@@ -96,6 +97,7 @@ export function SubmissionProvider({
   children: React.ReactNode;
 }) {
   const [transportAvailable, setTransportAvailable] = React.useState(true);
+  const [transportOnboarding, setTransportOnboarding] = React.useState<TransportOnboardingInfo | null>(null);
   const [jobs, setJobs] = React.useState<SubmissionJob[]>([]),
     [ready, setReady] = React.useState(false),
     [error, setError] = React.useState('');
@@ -146,6 +148,7 @@ export function SubmissionProvider({
     const data = await api('');
     setJobs(data.jobs);
     setTransportAvailable(data.transportAvailable !== false);
+    if ('transportOnboarding' in data) setTransportOnboarding(data.transportOnboarding ?? null);
     setArchiveJobs(data.archiveJobs ?? []);
     if (dismissalEpoch === archiveDismissalEpoch.current)
       setArchiveProgressDismissals(data.archiveProgressDismissals ?? {});
@@ -685,6 +688,7 @@ export function SubmissionProvider({
           profileReady={profileReady}
           waiting={jobs.some((job) => job.state === 'auth_required')}
           tokenWatch={tokenWatch}
+          transportOnboarding={transportOnboarding}
           onViewToken={() => { setLoginOpen(false); setTokenOpen(true); }}
         />
       ) : null}

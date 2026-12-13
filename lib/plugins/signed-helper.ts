@@ -171,6 +171,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
         channel: manifest.materialSpec?.channel ?? manifest.id,
         maxBytes: manifest.materialSpec?.maxBytes ?? undefined,
         profileNamespace: manifest.id,
+        ...(manifest.onboarding ? { onboarding: manifest.onboarding } : {}),
         client(session: SubmissionSession): PlatformTransportClient {
           return {
             session,

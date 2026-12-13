@@ -1,10 +1,44 @@
 import type { PlatformTransportClient } from '../plugins/contracts.ts';
 import { SubmissionError, type SubmissionSession } from './types.ts';
 
+export interface SessionProfilePreview {
+  nameMasked: string;
+  mobileMasked: string;
+  idCardMasked: string;
+  isRealName: number;
+}
+
 export interface SessionCheckResult {
   status: 'valid' | 'expired' | 'unknown' | 'missing';
   message: string;
   checkedAt: string;
+  profileReady?: boolean;
+  autoProfileReady?: boolean;
+  profilePreview?: SessionProfilePreview | null;
+}
+
+function maskSegment(raw: string, head: number, tail: number): string {
+  const value = raw.trim();
+  if (!value) return '';
+  if (value.length <= head + tail) {
+    return value.length <= 1 ? '*' : `${value[0]}${'*'.repeat(value.length - 1)}`;
+  }
+  return `${value.slice(0, head)}${'*'.repeat(Math.max(2, value.length - head - tail))}${tail > 0 ? value.slice(-tail) : ''}`;
+}
+
+export function maskProfilePreview(
+  profile: Pick<SubmissionSession, 'name' | 'mobile' | 'id_card' | 'is_real_name'>,
+): SessionProfilePreview {
+  const nameChars = [...profile.name.trim()];
+  const nameMasked = nameChars.length <= 1
+    ? (nameChars[0] ?? '*')
+    : `${nameChars[0]}${'*'.repeat(nameChars.length - 1)}`;
+  return {
+    nameMasked,
+    mobileMasked: maskSegment(profile.mobile, 3, 4),
+    idCardMasked: maskSegment(profile.id_card, 3, 4),
+    isRealName: profile.is_real_name,
+  };
 }
 
 /** Only a real successful read verifies credentials. Never upload or resume jobs here. */

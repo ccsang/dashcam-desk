@@ -66,7 +66,7 @@ export class PluginRegistry {
       return registry;
     } catch (error) {await registry.close(); throw error;}
   }
-  get hostVersion() {return this.options.hostVersion ?? '0.2.0';}
+  get hostVersion() {return this.options.hostVersion ?? '0.2.1';}
   get profilePath() {return this.options.profile;}
   get pluginsBasePath() {return this.store.basePath;}
   get trustedPublishers() {return this.options.trustedPublishers;}

@@ -20,7 +20,7 @@ export interface EvidenceDesktopApi {
   setLibraryQuery: (value:string) => Promise<unknown>;
   readClipboardImage: () => Promise<{mimeType:string;base64:string}|null>;
   saveCaseArchive: (ids:{caseId:string;exportId:string}) => Promise<{canceled:boolean;path?:string;cleanup?:{deletedBytes:number;deletedFiles:number;retained:string[]};cleanupError?:string}>;
-  chooseDirectory: (purpose?: 'source') => Promise<string | null>;
+  chooseDirectory: (purpose?: 'source' | 'credentials') => Promise<string | null>;
   openPrivacySettings: () => Promise<void>;
   getPreferences: () => Promise<{
     directory?: string;

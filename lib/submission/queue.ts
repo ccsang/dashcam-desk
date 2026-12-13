@@ -2,7 +2,7 @@ import { caseSubmissionBlock, submissionBlockMessage } from './case-lock.ts';
 import type { UsageIdentity, UsageOutcome, UsageReason } from '../telemetry/schema.ts';
 import type { PlatformTransport, PlatformTransportClient } from '../plugins/contracts.ts';
 import { resolveReviewedGps } from '../review/gps.ts';
-import { checkSubmissionSession } from './check-session.ts';
+import { checkSubmissionSession, maskProfilePreview } from './check-session.ts';
 import {
   configuredViolationType,
   readViolationCatalog,
@@ -338,6 +338,7 @@ export class SubmissionQueue {
   private readonly defaultChannel: string;
   private session: SubmissionSession | null = null;
   private profile: SubmissionProfile | null = null;
+  private discoveredProfile: SubmissionProfile | null = null;
   private profileStore: SubmissionProfileStore | null;
   private verifiedLocalToken: string | null = null;
   private activeTokenVerified = false;
@@ -476,6 +477,7 @@ export class SubmissionQueue {
       ready: Boolean(this.session),
       profileReady: Boolean(this.profile),
       queryReady: Boolean(this.session),
+      profilePreview: this.profile ? maskProfilePreview(this.profile) : null,
     };
   }
   reporterContact() {
@@ -532,11 +534,27 @@ export class SubmissionQueue {
     this.profileStore?.save(profile);
     this.profile = profile;
   }
-  async checkLocalToken(token: string) {
+  async checkLocalToken(token: string, rawUserInfo?: unknown) {
     const sequence = ++this.localCheckSequence;
     this.verifiedLocalToken = null;
+    this.discoveredProfile = null;
     const generation = this.authGeneration;
-    const result = await this.checkTransportSession({ token: this.validateToken(token) });
+    const validToken = this.validateToken(token);
+    let candidateProfile: SubmissionProfile | null = null;
+    if (rawUserInfo && typeof rawUserInfo === 'object' && !Array.isArray(rawUserInfo)) {
+      try {
+        const record = rawUserInfo as Record<string, unknown>;
+        const normalized = {
+          ...record,
+          ...(typeof record.wechat_openid === 'string' ? {} : { wechat_openid: '' }),
+          token: validToken,
+        };
+        candidateProfile = submissionProfile(parseSubmissionSession(normalized));
+      } catch {
+        candidateProfile = null;
+      }
+    }
+    const result = await this.checkTransportSession({ token: validToken });
     if (
       generation !== this.authGeneration ||
       sequence !== this.localCheckSequence
@@ -546,16 +564,31 @@ export class SubmissionQueue {
         status: 'unknown' as const,
         message: '检查期间登录信息已变更，请重新检查。',
         profileReady: Boolean(this.profile),
+        autoProfileReady: false,
+        profilePreview: this.profile ? maskProfilePreview(this.profile) : null,
       };
-    if (result.status === 'valid') this.verifiedLocalToken = token;
-    return { ...result, profileReady: Boolean(this.profile) };
+    if (result.status === 'valid') {
+      this.verifiedLocalToken = validToken;
+      this.discoveredProfile = candidateProfile;
+    }
+    const previewSource = this.discoveredProfile ?? this.profile;
+    return {
+      ...result,
+      profileReady: Boolean(this.profile),
+      autoProfileReady: Boolean(this.discoveredProfile),
+      profilePreview: previewSource ? maskProfilePreview(previewSource) : null,
+    };
   }
   discardLocalToken() {
     this.verifiedLocalToken = null;
+    this.discoveredProfile = null;
     this.localCheckSequence++;
   }
-  async updateToken(value?: unknown) {
-    const profile = this.session ?? this.profile;
+  async updateToken(value?: unknown, options?: { useDiscoveredProfile?: boolean }) {
+    const profile = (options?.useDiscoveredProfile ? this.discoveredProfile : null) ??
+      this.session ??
+      this.profile ??
+      this.discoveredProfile;
     if (!profile)
       throw Error('仅有 token 无法填写举报人资料，请先粘贴完整登录响应。');
     const token = this.validateToken(value ?? this.verifiedLocalToken);
@@ -619,6 +652,7 @@ export class SubmissionQueue {
     this.reviewSyncController?.abort();
     this.session = null;
     this.profile = null;
+    this.discoveredProfile = null;
     this.profileStore?.clear();
     this.verifiedLocalToken = null;
     this.activeTokenVerified = false;

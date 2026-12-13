@@ -66,6 +66,27 @@ export interface SecretBinding {
   name: string;
   prefix?: string;
 }
+export interface TransportOnboardingStep {
+  title: string;
+  detail: string;
+  emphasis?: string;
+}
+export interface TransportOnboardingPathHint {
+  platform: 'darwin' | 'win32';
+  label: string;
+  path: string;
+  pasteShortcut?: string;
+  note?: string;
+}
+export interface TransportOnboardingSpec {
+  prereqTitle?: string;
+  prereqSteps: TransportOnboardingStep[];
+  prereqWarnings?: string[];
+  pathHints?: TransportOnboardingPathHint[];
+  postSuccessTips?: string[];
+  supportsDirectoryPick?: boolean;
+  supportsAutoProfile?: boolean;
+}
 export const binaryPlatformKeys = ['darwin-arm64', 'darwin-x64', 'win32-x64'] as const;
 export type BinaryPlatformKey = typeof binaryPlatformKeys[number];
 export type PluginAccessKind = 'public' | 'licensed';
@@ -100,6 +121,7 @@ export interface DesktopPluginManifest {
   supportsRangeScan?: boolean;
   consumesImage?: boolean;
   materialSpec?: PlatformMaterialSpec;
+  onboarding?: TransportOnboardingSpec;
 }
 export interface PluginRef {id: string; version: string; contentHash: string; name: string}
 export interface CasePlugins {
@@ -176,11 +198,16 @@ export interface PlatformMaterial {
   deadlineMs?: number;
   renderReport(summary: import('../export/case-summary.ts').CaseSummarySnapshot, note?: string): string;
 }
+export type LocalTokenUserProfile = Record<string, unknown>;
+
 export interface LocalTokenReadResult {
   status: 'found' | 'missing' | 'deleted';
   token: string | null;
   sequence?: number | null;
   profile?: string | null;
+  sourcePath?: string | null;
+  userInfo?: LocalTokenUserProfile | null;
+  logs?: string[];
   message?: string;
 }
 
@@ -190,6 +217,7 @@ export interface PlatformTransport {
   channel?: string;
   maxBytes?: number | null;
   profileNamespace?: string;
+  onboarding?: TransportOnboardingSpec;
   client(session: SubmissionSession, request?: typeof fetch): PlatformTransportClient;
   upload(index: MediaIndex, job: SubmissionJob, draft: ReviewDraft, client: PlatformTransportClient,
     progress: (value: number, message: string) => void): Promise<Record<string, unknown>>;

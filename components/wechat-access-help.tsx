@@ -24,7 +24,9 @@ export function WechatAccessHelp({
         </ol>
       </details>
       <div className="flex flex-wrap gap-2">
-        {typeof window !== 'undefined' && window.evidenceDesktop?.openPrivacySettings ? (
+        {typeof window !== 'undefined' &&
+        window.evidenceDesktop?.canOpenPrivacySettings !== false &&
+        window.evidenceDesktop?.openPrivacySettings ? (
           <Button
             size="sm"
             variant="outline"

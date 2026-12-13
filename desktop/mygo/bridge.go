@@ -113,6 +113,11 @@ func (d *Desktop) ChooseDirectory(ctx context.Context, purpose string) (*string,
 		if d.channel == "production" {
 			title, start = "选择行车记录仪素材目录", ""
 		}
+	case "credentials":
+		title = "选择本地凭据目录"
+		if d.channel == "production" {
+			start = ""
+		}
 	case "":
 		if d.channel == "production" {
 			title, start = "选择保存目录", filepath.Join(d.profile, "exports")
@@ -122,7 +127,7 @@ func (d *Desktop) ChooseDirectory(ctx context.Context, purpose string) (*string,
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent: window, Title: title, Directory: true,
-		DefaultPath: start, ButtonLabel: "选择", CreateDirectories: d.channel == "production",
+		DefaultPath: start, ButtonLabel: "选择", CreateDirectories: d.channel == "production" && purpose != "credentials",
 	})
 	if err != nil || len(paths) == 0 {
 		return nil, err
