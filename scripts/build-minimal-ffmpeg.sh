@@ -16,6 +16,7 @@ ARCH_RAW="$(uname -m)"
 case "$UNAME_S" in
   Darwin)
     TARGET_OS="darwin"
+    export MACOSX_DEPLOYMENT_TARGET=13.0
     JOBS="$(sysctl -n hw.ncpu)"
     OUT_BIN_DEFAULT="$ROOT_DIR/.data/runtime/darwin-${ARCH_RAW}/ffmpeg"
     ;;
@@ -105,7 +106,7 @@ popd >/dev/null
 # Ensure pkg-config static linking works cleanly on macOS / MSYS2 even if x265.pc omits C++ runtime flags.
 if [ -f "$PREFIX/lib/pkgconfig/x265.pc" ]; then
   if [ "$TARGET_OS" = "windows" ]; then
-    sed -i.bak -E 's/[[:space:]]*-lpthread//g' "$PREFIX/lib/pkgconfig/x265.pc"
+    sed -i.bak -E 's/[[:space:]]*(-lpthread|-lgcc_s)//g' "$PREFIX/lib/pkgconfig/x265.pc"
   fi
   cat "$PREFIX/lib/pkgconfig/x265.pc"
 fi
@@ -141,12 +142,12 @@ FFMPEG_FLAGS=(
   --enable-avdevice
   --enable-indev=lavfi
   --enable-protocol=file,pipe
-  --enable-demuxer=mov,matroska,mpegts,avi,image2,image2pipe,mjpeg,png_pipe,webp_pipe,pcm_s16le
+  --enable-demuxer=mov,matroska,mpegts,avi,concat,image2,image2pipe,jpeg_pipe,mjpeg,png_pipe,webp_pipe,pcm_s16le
   --enable-muxer=mp4,mov,image2,image2pipe,rawvideo,null
   --enable-parser=h264,hevc,aac,mjpeg,png,webp
-  --enable-decoder=h264,hevc,aac,pcm_s16le,pcm_s16be,pcm_u8,pcm_alaw,pcm_mulaw,mjpeg,png,webp,rawvideo
-  --enable-encoder=libx264,libx265,aac,mjpeg,png,rawvideo
-  --enable-filter=scale,crop,fps,format,select,null,aresample,anull,testsrc2,color
+  --enable-decoder=h264,hevc,aac,pcm_s16le,pcm_s16be,pcm_u8,pcm_alaw,pcm_mulaw,mjpeg,png,webp,rawvideo,wrapped_avframe
+  --enable-encoder=libx264,libx265,aac,mjpeg,png,rawvideo,wrapped_avframe
+  --enable-filter=scale,crop,fps,format,aformat,select,null,aresample,anull,unsharp,transpose,hflip,vflip,testsrc2,color
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata
 )
 
@@ -161,7 +162,7 @@ else
     --enable-w32threads
     --extra-cflags="-I$PREFIX/include -O2"
     --extra-ldflags="-L$PREFIX/lib -static -static-libgcc -static-libstdc++"
-    --extra-libs="-lstdc++"
+    --extra-libs="-lstdc++ -lgcc_eh"
   )
 fi
 

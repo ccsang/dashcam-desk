@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -154,6 +154,65 @@ try {
   ]);
   assert.ok(readFileSync(jpgFile).length > 100);
   run(['-v', 'error', '-xerror', '-max_pixels', '10000000', '-i', jpgFile, '-frames:v', '1', '-f', 'null', '-']);
+
+  // 7. HEVC decode + image2pipe JPEG extract verification
+  const hevcJpg = run([
+    '-v',
+    'error',
+    '-i',
+    hevcMp4,
+    '-frames:v',
+    '1',
+    '-q:v',
+    '2',
+    '-f',
+    'image2pipe',
+    'pipe:1',
+  ]);
+  assert.equal(hevcJpg[0], 0xff);
+  assert.equal(hevcJpg[1], 0xd8);
+
+  // 8. Multi-segment concat demuxer copy verification (case-exporter)
+  const concatList = join(root, 'concat.txt');
+  const concatMp4 = join(root, 'concat.mp4');
+  writeFileSync(concatList, "file 'copy.mp4'\nfile 'copy.mp4'\n", 'utf8');
+  run([
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-f',
+    'concat',
+    '-safe',
+    '0',
+    '-i',
+    concatList,
+    '-map',
+    '0',
+    '-c',
+    'copy',
+    concatMp4,
+  ]);
+  assert.ok(statSync(concatMp4).size > statSync(copiedMp4).size);
+
+  // 9. stdin JPEG pipe + unsharp + gray rawvideo verification
+  const unsharpGray = run(
+    [
+      '-v',
+      'error',
+      '-i',
+      'pipe:0',
+      '-vf',
+      'scale=160:90,unsharp=5:5:0.6,format=gray',
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      'pipe:1',
+    ],
+    frameJpg,
+  );
+  assert.equal(unsharpGray.length, 160 * 90);
 
   console.log('ALL_MINIMAL_FFMPEG_CHECKS_PASSED');
 } finally {
