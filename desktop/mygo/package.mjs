@@ -6,7 +6,13 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseSigningIdentities } from '../../scripts/desktop-signing.mjs';
-import { resolveBundleVersion, resolveSigningMode } from './package-options.mjs';
+import {
+  buildGoLdflags,
+  resolveBundleVersion,
+  resolveSigningMode,
+  resolveUpdaterConfig,
+  resolveUpdaterTarget,
+} from './package-options.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const usage = '用法（macOS）：node desktop/mygo/package.mjs [--production [--allow-adhoc] [--shared-database 旧数据库绝对路径] [--plate-data 车牌识别数据目录绝对路径]] [--bundle-node path] [--bundle-ffmpeg path] [输出目录]';
@@ -275,8 +281,20 @@ async function packageApp(output) {
 </dict>
 </plist>
 `);
-    const channelFlags = production ? ['-ldflags=-X main.appChannel=production'] : [];
-    execFileSync('go', ['build', '-trimpath', ...channelFlags, '-o', executable, '.'], {
+    const updater = await resolveUpdaterConfig({
+      root,
+      target: resolveUpdaterTarget('darwin', process.arch),
+      production,
+    });
+    const ldflags = buildGoLdflags({
+      production,
+      platform: 'darwin',
+      shortVersion,
+      bundleId,
+      updater,
+    });
+    const buildFlags = ldflags ? [`-ldflags=${ldflags}`] : [];
+    execFileSync('go', ['build', '-trimpath', ...buildFlags, '-o', executable, '.'], {
       cwd: join(root, 'desktop/mygo'),
       stdio: 'inherit',
     });

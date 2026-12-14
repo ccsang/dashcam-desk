@@ -26,11 +26,90 @@ type Desktop struct {
 	channel, desktopToken       string
 	feedback                    desktopFeedback
 	nativePlayer                reviewNativePlayer
+	updater                     *appUpdaterManager
+	lifetime                    context.Context
+	releaseRuntime              func()
+	onReadyQuit                 func()
 	mu                          sync.Mutex
 	snapshot                    json.RawMessage
 	storeMu                     sync.Mutex
 	pluginPicked                string
 	pluginPickExpires           time.Time
+}
+
+func (d *Desktop) GetAppUpdateState(ctx context.Context) (AppUpdateState, error) {
+	if _, err := d.caller(ctx); err != nil {
+		return AppUpdateState{}, err
+	}
+	if d.updater == nil {
+		return AppUpdateState{CurrentVersion: currentAppVersionString(), Status: "idle", UnavailableReason: "unsupported"}, nil
+	}
+	return d.updater.State(), nil
+}
+
+func (d *Desktop) CheckForAppUpdates(ctx context.Context) (AppUpdateState, error) {
+	if _, err := d.caller(ctx); err != nil {
+		return AppUpdateState{}, err
+	}
+	if d.updater == nil {
+		return AppUpdateState{CurrentVersion: currentAppVersionString(), Status: "idle", UnavailableReason: "unsupported"}, nil
+	}
+	baseCtx := d.lifetime
+	if baseCtx == nil {
+		baseCtx = ctx
+	}
+	state, err := d.updater.Check(baseCtx, true)
+	if err != nil {
+		return state, nil
+	}
+	return state, nil
+}
+
+func (d *Desktop) DownloadAppUpdate(ctx context.Context) (AppUpdateState, error) {
+	if _, err := d.caller(ctx); err != nil {
+		return AppUpdateState{}, err
+	}
+	if d.updater == nil {
+		return AppUpdateState{}, errors.New("当前构建不支持在线更新")
+	}
+	return d.updater.StartDownload()
+}
+
+func (d *Desktop) CancelAppUpdate(ctx context.Context) (AppUpdateState, error) {
+	if _, err := d.caller(ctx); err != nil {
+		return AppUpdateState{}, err
+	}
+	if d.updater == nil {
+		return AppUpdateState{}, nil
+	}
+	return d.updater.CancelDownload(), nil
+}
+
+func (d *Desktop) SetAutoCheckAppUpdates(ctx context.Context, enabled bool) (AppUpdateState, error) {
+	if _, err := d.caller(ctx); err != nil {
+		return AppUpdateState{}, err
+	}
+	if d.updater == nil {
+		return AppUpdateState{}, nil
+	}
+	return d.updater.SetAutomaticChecks(enabled)
+}
+
+func (d *Desktop) RelaunchToApplyUpdate(ctx context.Context) (bool, error) {
+	if _, err := d.caller(ctx); err != nil {
+		return false, err
+	}
+	if d.updater == nil {
+		return false, errors.New("更新服务不可用")
+	}
+	return d.updater.RelaunchToApply(d.prepareClose, func() {
+		if d.onReadyQuit != nil {
+			d.onReadyQuit()
+		}
+		if d.releaseRuntime != nil {
+			d.releaseRuntime()
+		}
+	})
 }
 
 func (d *Desktop) caller(ctx context.Context) (*mygo.Window, error) {

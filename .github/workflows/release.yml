@@ -329,6 +329,41 @@ jobs:
           ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
           ls -lh "$ARTIFACTS_DIR"
 
+      - name: Generate signed MyGo updater archive (macOS)
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/out/Dashcam Desk.app"
+          ARTIFACTS_DIR="$RUNNER_TEMP/artifacts"
+          TARGET="darwin-${TARGET_ARCH}"
+
+          if [ -z "${MYGO_UPDATER_PRIVATE_KEY:-}" ]; then
+            if [ "${SHOULD_PUBLISH:-false}" = "true" ]; then
+              echo "::error::MYGO_UPDATER_PRIVATE_KEY secret is required for published releases."
+              exit 1
+            fi
+            echo "::warning::MYGO_UPDATER_PRIVATE_KEY is not configured; skipping updater archive signing in dry-run."
+            exit 0
+          fi
+
+          node scripts/sign-mygo-update.mjs package-and-sign \
+            --target "$TARGET" \
+            --version "$RELEASE_VERSION" \
+            --input "$APP_PATH" \
+            --output-dir "$ARTIFACTS_DIR" \
+            --download-base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${RELEASE_VERSION}"
+
+          node scripts/sign-mygo-update.mjs verify \
+            --manifest "$ARTIFACTS_DIR/update-${TARGET}.json" \
+            --archive "$ARTIFACTS_DIR/dashcam-desk-v${RELEASE_VERSION}-${TARGET}.tar.gz" \
+            --pub-file desktop/mygo/updater-public-key.txt
+
+          ls -lh "$ARTIFACTS_DIR"
+
       - name: Cleanup signing credentials
         if: always()
         run: |
@@ -461,6 +496,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
         run: |
           $ErrorActionPreference = 'Stop'
           $AppDir = Join-Path $env:RUNNER_TEMP 'win-out\Dashcam Desk'
@@ -513,6 +550,27 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "signtool failed for $SetupPath" }
           }
 
+          if (-not [string]::IsNullOrEmpty($env:MYGO_UPDATER_PRIVATE_KEY)) {
+            $ArchiveUrlBase = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/v$($env:RELEASE_VERSION)"
+            node scripts/sign-mygo-update.mjs package-and-sign `
+              --target 'windows-amd64' `
+              --version $env:RELEASE_VERSION `
+              --input $AppDir `
+              --output-dir $ArtifactsDir `
+              --download-base-url $ArchiveUrlBase
+            if ($LASTEXITCODE -ne 0) { throw 'package-and-sign failed for windows-amd64' }
+
+            node scripts/sign-mygo-update.mjs verify `
+              --manifest (Join-Path $ArtifactsDir 'update-windows-amd64.json') `
+              --archive (Join-Path $ArtifactsDir "dashcam-desk-v$($env:RELEASE_VERSION)-windows-amd64.tar.gz") `
+              --pub-file 'desktop/mygo/updater-public-key.txt'
+            if ($LASTEXITCODE -ne 0) { throw 'verify failed for windows-amd64 updater archive' }
+          } elseif ($env:SHOULD_PUBLISH -eq 'true') {
+            throw 'MYGO_UPDATER_PRIVATE_KEY secret is required for published releases.'
+          } else {
+            Write-Output '::warning::MYGO_UPDATER_PRIVATE_KEY is not configured; skipping updater archive signing in dry-run.'
+          }
+
           $PortableFlag = Join-Path $AppDir 'portable.flag'
           Set-Content -Path $PortableFlag -Value "1" -NoNewline -Encoding ASCII
           $ZipPath = Join-Path $ArtifactsDir "dashcam-desk-v${env:RELEASE_VERSION}-windows-amd64-portable.zip"
@@ -552,18 +610,6 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Generate SHA256SUMS
-        run: |
-          set -euo pipefail
-          cd dist
-          LC_ALL=C ls -1 | grep -v '^SHA256SUMS$' | sort | xargs sha256sum > SHA256SUMS
-          cat SHA256SUMS
-
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: dist/*
-
       - name: Prepare release notes and latest flag
         id: notes
         env:
@@ -598,17 +644,11 @@ jobs:
               `- **Apple Silicon (M1-M4)**: \`dashcam-desk-v${v}-darwin-arm64.dmg\` / \`.zip\``,
               `- **Intel Mac**: \`dashcam-desk-v${v}-darwin-amd64.dmg\` / \`.zip\``,
               "",
-              "```sh",
-              "brew install node ffmpeg exiftool",
-              "```",
-              "",
               "#### Windows (x64)",
               `- **Installer**: \`dashcam-desk-v${v}-windows-amd64-setup.exe\``,
               `- **Portable Archive**: \`dashcam-desk-v${v}-windows-amd64-portable.zip\``,
               "",
-              "```powershell",
-              "winget install OpenJS.NodeJS.LTS Gyan.FFmpeg OliverBetz.ExifTool",
-              "```",
+              "> Node.js and minimal FFmpeg runtimes are bundled inside each desktop build, and in-app updates check signed releases automatically.",
               "",
               "#### Verify Checksums",
               "",
@@ -630,6 +670,25 @@ jobs:
 
           echo "notes_path=$NOTES_PATH" >> "$GITHUB_OUTPUT"
           echo "make_latest=$MAKE_LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: Inject release notes into update manifests
+        env:
+          NOTES_PATH: ${{ steps.notes.outputs.notes_path }}
+        run: |
+          set -euo pipefail
+          node scripts/sign-mygo-update.mjs inject-notes --dir dist --notes-file "$NOTES_PATH"
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C ls -1 | grep -v '^SHA256SUMS$' | sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
 
       - name: Upload assets to draft GitHub Release
         uses: softprops/action-gh-release@v3

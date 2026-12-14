@@ -4,7 +4,12 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { resolveBundleVersion } from './package-options.mjs';
+import {
+  buildGoLdflags,
+  resolveBundleVersion,
+  resolveUpdaterConfig,
+  resolveUpdaterTarget,
+} from './package-options.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const usage = '用法（Windows）：node desktop/mygo/package-windows.mjs [--production] [--portable] [--bundle-node path] [--bundle-ffmpeg path] [输出目录]';
@@ -145,7 +150,19 @@ async function packageWindowsApp(output) {
     );
     await writeFile(join(appDir, 'VERSION.txt'), `${shortVersion}\n`);
 
-    const ldflags = production ? '-H=windowsgui -X main.appChannel=production' : '-H=windowsgui';
+    const bundleId = production ? 'com.accidant.desktop.mygo' : 'com.accidant.desktop.mygo.trial';
+    const updater = await resolveUpdaterConfig({
+      root,
+      target: resolveUpdaterTarget('win32', process.arch),
+      production,
+    });
+    const ldflags = buildGoLdflags({
+      production,
+      platform: 'win32',
+      shortVersion,
+      bundleId,
+      updater,
+    });
     execFileSync('go', ['build', '-trimpath', `-ldflags=${ldflags}`, '-o', executable, '.'], {
       cwd: join(root, 'desktop/mygo'),
       stdio: 'inherit',

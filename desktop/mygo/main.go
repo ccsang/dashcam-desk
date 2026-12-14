@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -183,8 +184,6 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-
 	lifetime, stopListening := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stopListening()
 	startup, cancel := context.WithTimeout(lifetime, 20*time.Second)
@@ -195,9 +194,17 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 	server, err := startLocalServer(startup, root, profile, node, channel, nativeToken, portable)
 	cancel()
 	if err != nil {
+		_ = lock.Close()
 		return err
 	}
-	defer server.stop()
+	var runtimeReleaseOnce sync.Once
+	releaseRuntime := func() {
+		runtimeReleaseOnce.Do(func() {
+			server.stop()
+			_ = lock.Close()
+		})
+	}
+	defer releaseRuntime()
 
 	var fixture smokeMedia
 	if smoke {
@@ -209,16 +216,36 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 		}
 	}
 
-	bridge := &Desktop{root: root, profile: profile, node: node, origin: server.origin, channel: channel, desktopToken: server.token}
+	updater := newAppUpdater(profile, channel, smoke)
+	var allowed, closing, smokePassed atomic.Bool
+	var failure atomic.Pointer[error]
+	bridge := &Desktop{
+		root:           root,
+		profile:        profile,
+		node:           node,
+		origin:         server.origin,
+		channel:        channel,
+		desktopToken:   server.token,
+		updater:        updater,
+		lifetime:       lifetime,
+		releaseRuntime: releaseRuntime,
+		onReadyQuit: func() {
+			allowed.Store(true)
+		},
+	}
 	bridge.nativePlayer.token = nativeToken
 	if !smoke {
 		bridge.feedback = systemFeedback()
 	}
-	title := localizedAppName(detectAppLocale(), channel == "production")
+	locale := detectAppLocale()
+	title := localizedAppName(locale, channel == "production")
 	mygo.Bind(bridge)
 	mygo.App.SetName(title)
-	var allowed, closing, smokePassed atomic.Bool
-	var failure atomic.Pointer[error]
+	installDesktopMenu(locale, title, updater, lifetime)
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		bridge.nativePlayer.shutdown()
+		releaseRuntime()
+	})
 	fail := func(err error) {
 		if failure.CompareAndSwap(nil, &err) {
 			allowed.Store(true)
@@ -325,6 +352,13 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 			window.ShowInactive()
 		} else {
 			window.Show()
+		}
+		updater.bindWindow(window, func() {
+			allowed.Store(true)
+			bridge.nativePlayer.shutdown()
+		})
+		if channel == "production" && !smoke {
+			updater.startSchedule(lifetime)
 		}
 	})
 	stopped := make(chan struct{})

@@ -54,6 +54,16 @@
     readRecoveryDraft: id => store('recovery-read', id),
     persistRecoveryDraft: value => store('recovery-persist', value),
     deleteRecoveryDraft: id => store('recovery-delete', id),
+    appUpdater: Object.freeze({
+      getState: () => call('GetAppUpdateState'),
+      check: () => call('CheckForAppUpdates'),
+      download: () => call('DownloadAppUpdate'),
+      cancel: () => call('CancelAppUpdate'),
+      relaunch: () => call('RelaunchToApplyUpdate'),
+      setAutoCheck: enabled => call('SetAutoCheckAppUpdates', Boolean(enabled)),
+      onState: handler => window.mygo.on('evidence-app-update-state', handler),
+      onOpenRequest: handler => window.mygo.on('evidence-app-update-open', handler),
+    }),
   }) });
 
   Object.defineProperty(window, '__evidenceMyGoClose', { value: Object.freeze({

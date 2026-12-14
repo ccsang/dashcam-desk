@@ -25,6 +25,8 @@ import { caseTaskCounts, caseTaskViews, taskViews } from '../lib/tasks/task-view
 import { caseSubmissionBlock } from '../lib/submission/case-lock';
 import { ManualArchiveProgress } from './manual-archive-progress';
 import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
+import type { AppUpdateState } from '../types/evidence-desktop';
+import { AppUpdateCard } from './app-update-card';
 import { CaseSummary } from './case-summary';
 import { OfflineReporterSettingsCard } from './offline-report';
 import { CaseLibrary, HistoricalExportSummary } from './case-library';
@@ -386,6 +388,26 @@ function DashboardContent() {
   const resolvedLocale = resolveAppLocale(localePref, navLang);
   const desktopChannel = typeof window !== 'undefined' ? window.evidenceDesktop?.channel : undefined;
   const brandName = appBrandName(resolvedLocale, desktopChannel);
+  const [appUpdateState, setAppUpdateState] = React.useState<AppUpdateState | null>(null);
+  React.useEffect(() => {
+    const updater = typeof window !== 'undefined' ? window.evidenceDesktop?.appUpdater : undefined;
+    if (!updater) return;
+    let active = true;
+    void updater.getState().then(next => {
+      if (active && next) setAppUpdateState(next);
+    }).catch(() => {});
+    const offState = updater.onState?.(next => {
+      if (active && next) setAppUpdateState(next);
+    });
+    const offOpen = updater.onOpenRequest?.(() => {
+      if (active) setDesktopView('settings');
+    });
+    return () => {
+      active = false;
+      offState?.();
+      offOpen?.();
+    };
+  }, []);
   React.useEffect(() => {
     if (typeof document === 'undefined') return;
     document.title = brandName;
@@ -2882,6 +2904,19 @@ function DashboardContent() {
           <Button size="icon-sm" variant="ghost" title="举报统计" aria-label="举报统计"
             aria-current={!selectedMatch && desktopView === 'statistics' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('statistics')}><ChartNoAxesColumn /></Button>
+          {appUpdateState?.status === 'available' || appUpdateState?.status === 'ready' ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={caseNavigationDisabled}
+              onClick={() => void goToMyGoView('settings')}
+            >
+              <i className="mygo-status-dot" data-tone="attention" aria-hidden="true" />
+              {appUpdateState.status === 'ready'
+                ? resolvedLocale === 'en' ? 'Restart to Update' : '重启更新'
+                : `v${appUpdateState.availableVersion}`}
+            </Button>
+          ) : null}
           <Button size="icon-sm" variant="ghost" title="设置" aria-label="设置"
             aria-current={!selectedMatch && desktopView === 'settings' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('settings')}><SlidersHorizontal /></Button>
@@ -3172,6 +3207,25 @@ function DashboardContent() {
                       <option value="en">English (Dashcam Desk)</option>
                     </NativeSelect>
                   </section>
+                  <AppUpdateCard
+                    locale={resolvedLocale}
+                    state={appUpdateState}
+                    onCheck={() => {
+                      void window.evidenceDesktop?.appUpdater?.check().then(setAppUpdateState).catch(() => {});
+                    }}
+                    onDownload={() => {
+                      void window.evidenceDesktop?.appUpdater?.download().then(setAppUpdateState).catch(() => {});
+                    }}
+                    onCancel={() => {
+                      void window.evidenceDesktop?.appUpdater?.cancel().then(setAppUpdateState).catch(() => {});
+                    }}
+                    onRelaunch={() => {
+                      void window.evidenceDesktop?.appUpdater?.relaunch().catch(() => {});
+                    }}
+                    onToggleAutoCheck={(enabled) => {
+                      void window.evidenceDesktop?.appUpdater?.setAutoCheck(enabled).then(setAppUpdateState).catch(() => {});
+                    }}
+                  />
                 </div>
               </div>
               <Dialog open={Boolean(migrationDialog)} onOpenChange={open=>{if(!open&&!migrationRunning){setMigrationDialog(null);setSettingsError(null);}}}>
