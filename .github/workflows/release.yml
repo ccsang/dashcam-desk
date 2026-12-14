@@ -223,6 +223,11 @@ jobs:
           [ "$PLIST_VERSION" = "$ACCIDANT_DESKTOP_BUILD_VERSION" ]
           [ "$PLIST_ID" = "com.accidant.desktop.mygo" ]
           [ -f "$APP_PATH/Contents/Resources/dist/local/server.mjs" ]
+          [ -f "$APP_PATH/Contents/Resources/models/hyperlpr3/y5fu_640x_sim.onnx" ]
+          [ -f "$APP_PATH/Contents/Resources/models/hyperlpr3/rpv3_mdict_160_r3.onnx" ]
+          [ -d "$APP_PATH/Contents/Resources/dist/local/node_modules/onnxruntime-node/bin/napi-v6/darwin" ]
+          [ ! -d "$APP_PATH/Contents/Resources/dist/local/node_modules/onnxruntime-node/bin/napi-v6/win32" ]
+          [ ! -d "$APP_PATH/Contents/Resources/dist/local/node_modules/onnxruntime-node/bin/napi-v6/linux" ]
           [ -x "$APP_PATH/Contents/Resources/runtime/node" ]
           [ -x "$APP_PATH/Contents/Resources/runtime/ffmpeg" ]
           "$APP_PATH/Contents/Resources/runtime/node" -v
@@ -474,6 +479,8 @@ jobs:
             (Join-Path $AppDir 'VERSION.txt'),
             (Join-Path $AppDir 'THIRD_PARTY_NOTICES.txt'),
             (Join-Path $AppDir 'resources\dist\local\server.mjs'),
+            (Join-Path $AppDir 'resources\models\hyperlpr3\y5fu_640x_sim.onnx'),
+            (Join-Path $AppDir 'resources\models\hyperlpr3\rpv3_mdict_160_r3.onnx'),
             (Join-Path $AppDir 'resources\runtime\node.exe'),
             (Join-Path $AppDir 'resources\runtime\ffmpeg.exe')
           )
@@ -488,7 +495,11 @@ jobs:
           if (-not $NodeBindings) {
             throw 'Missing classic-level native .node binding for win32'
           }
-          Write-Host "Verified Windows bundle at $AppDir with $($NodeBindings.Count) native binding(s)."
+          $OrtBindings = Get-ChildItem -Path (Join-Path $AppDir 'resources\dist\local\node_modules\onnxruntime-node\bin') -Recurse -Filter 'onnxruntime_binding.node' -ErrorAction SilentlyContinue
+          if (-not $OrtBindings -or (Test-Path (Join-Path $AppDir 'resources\dist\local\node_modules\onnxruntime-node\bin\napi-v6\darwin'))) {
+            throw 'Missing win32 onnxruntime-node binding or non-win32 binaries leaked'
+          }
+          Write-Host "Verified Windows bundle at $AppDir with $($NodeBindings.Count) LevelDB and $($OrtBindings.Count) ONNX binding(s)."
 
       - name: Create Windows portable ZIP, NSIS installer, and sign (optional)
         shell: pwsh

@@ -53,6 +53,7 @@ next-env.d.ts
 *.wav
 *.mp3
 *.onnx
+!/models/hyperlpr3/*.onnx
 *.sqlite*
 __pycache__/
 *.pyc

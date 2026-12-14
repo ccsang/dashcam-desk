@@ -13,7 +13,7 @@ const pluginFiles = {
   'builtin.geo.amap': ['geo-amap', 'lib/recognition/map-roads.ts', 'lib/recognition/location-fields.ts'],
   'builtin.geo.apple': ['geo-apple', 'scripts/reverse-geocode-json.swift'],
   'builtin.plate.apple-vision': ['plate-apple-vision', 'scripts/vision-text-json.swift', 'lib/plugins/plate-script.ts'],
-  'builtin.plate.hyperlpr3': ['plate-hyperlpr3', 'scripts/hyperlpr-json.py', 'lib/plugins/plate-script.ts'],
+  'builtin.plate.hyperlpr3': ['plate-hyperlpr3', 'lib/recognition/hyperlpr-onnx.ts', 'lib/plugins/plate-script.ts'],
   'builtin.plate.aux-onnx': ['plate-aux-onnx', 'scripts/plate-target-json.py', 'lib/recognition/plate-aux.ts'],
   'builtin.judgment.gemini': ['judgment-gemini', 'lib/recognition/cloud-judgment.ts', 'lib/recognition/review-ai.ts'],
 };

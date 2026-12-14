@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -43,19 +44,37 @@ async function resolveOptionalBinary(cliValue, envName, label) {
   return resolved;
 }
 
+async function findPackageManifest(require, name) {
+  try {
+    return require.resolve(`${name}/package.json`);
+  } catch {
+    if (name === 'quickjs-wasi') {
+      return join(dirname(require.resolve('quickjs-wasi/quickjs.wasm')), 'package.json');
+    }
+    let dir = dirname(require.resolve(name));
+    while (true) {
+      const candidate = join(dir, 'package.json');
+      try {
+        const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+        if (parsed.name === name) return candidate;
+      } catch {
+        /* Continue walking up to package root. */
+      }
+      const parent = dirname(dir);
+      if (parent === dir) {
+        return join(dirname(require.resolve(name)), 'package.json');
+      }
+      dir = parent;
+    }
+  }
+}
+
 async function copyServerDependencies(destination) {
   const copied = new Map();
   const nativeBindings = [];
   async function copyDependency(name, from) {
     const require = createRequire(join(from, 'package.json'));
-    let manifest;
-    try {
-      manifest = require.resolve(`${name}/package.json`);
-    } catch {
-      manifest = name === 'quickjs-wasi'
-        ? join(dirname(require.resolve('quickjs-wasi/quickjs.wasm')), 'package.json')
-        : join(dirname(require.resolve(name)), 'package.json');
-    }
+    const manifest = await findPackageManifest(require, name);
     const previous = copied.get(name);
     if (previous === manifest) return;
     if (previous) throw Error(`服务器依赖有多份版本：${name}`);
@@ -69,8 +88,20 @@ async function copyServerDependencies(destination) {
       recursive: true,
       dereference: true,
       filter(file) {
-        const [folder, prebuild] = relative(source, file).split(sep);
-        if (folder === 'prebuilds') return !prebuild || winPrebuilds(prebuild);
+        const parts = relative(source, file).split(sep);
+        const [folder, sub1, sub2, sub3] = parts;
+        if (name === 'onnxruntime-node') {
+          if (folder === 'script') return false;
+          if (folder === 'bin') {
+            if (!sub1) return true;
+            if (!sub1.startsWith('napi-v')) return false;
+            if (!sub2) return true;
+            if (sub2 !== 'win32') return false;
+            if (!sub3) return true;
+            return sub3 === process.arch;
+          }
+        }
+        if (folder === 'prebuilds') return !sub1 || winPrebuilds(sub1);
         return !folder.startsWith('.') && !folder.endsWith('.d.ts') &&
           !['node_modules', 'test', 'tests', 'types', 'deps', 'binding.cc', 'binding.gyp'].includes(folder);
       },
@@ -85,10 +116,33 @@ async function copyServerDependencies(destination) {
       }
       if (!nativeBindings.length) throw Error(`找不到本机的 classic-level Windows (${process.arch}) 预编译依赖。`);
     }
+    if (name === 'onnxruntime-node') {
+      const ortFiles = [];
+      const binRoot = join(target, 'bin');
+      const walkOrt = async (dir) => {
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            await walkOrt(full);
+          } else if (entry.name.endsWith('.node') || entry.name.endsWith('.dll')) {
+            ortFiles.push(full);
+          }
+        }
+      };
+      await walkOrt(binRoot).catch(() => {});
+      if (
+        !ortFiles.some((file) => file.endsWith('.node')) ||
+        !ortFiles.some((file) => file.toLowerCase().endsWith('onnxruntime.dll'))
+      ) {
+        throw Error(`找不到本机的 onnxruntime-node Windows (${process.arch}) 预编译依赖。`);
+      }
+      nativeBindings.push(...ortFiles);
+    }
     for (const dependency of Object.keys(dependencies ?? {})) await copyDependency(dependency, source);
   }
   await copyDependency('classic-level', root);
   await copyDependency('quickjs-wasi', root);
+  await copyDependency('onnxruntime-node', root);
   return nativeBindings;
 }
 
@@ -120,9 +174,9 @@ async function packageWindowsApp(output) {
       'desktop/mygo/store.mjs',
       'desktop/shared/recovery-draft.mjs',
       'desktop/shared/test-network.mjs',
-      'scripts/hyperlpr-json.py',
       'scripts/plate-target-json.py',
       'scripts/track-target.py',
+      'models/hyperlpr3',
       'config/violation-rules.json',
     ]) {
       const target = join(resources, entry);

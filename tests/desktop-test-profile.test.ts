@@ -105,7 +105,6 @@ void test('test workspace copies only fixed runtime resources and preserves inde
     await mkdir(join(source, 'config'), { recursive: true });
     await writeFile(join(source, 'config/violation-rules.json'), '{"rules":[]}');
     for (const file of [
-      'hyperlpr-json.py',
       'plate-target-json.py',
       'track-target.py',
       'vision-text-json.swift',

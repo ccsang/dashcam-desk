@@ -20,6 +20,11 @@ runs out of the box without system-wide installation:
      `scripts/build-minimal-ffmpeg.sh` in the Dashcam Desk repository
      (https://github.com/ccsang/dashcam-desk).
 
-3. Embedded NPM Dependencies (e.g., classic-level, quickjs-wasi)
+3. Embedded NPM Dependencies (e.g., classic-level, quickjs-wasi, onnxruntime-node)
    - Licensed under their respective permissive licenses (MIT / ISC / Apache-2.0)
      as documented in `package.json` and `pnpm-lock.yaml`.
+   - ONNX Runtime: MIT License (https://github.com/microsoft/onnxruntime/blob/main/LICENSE)
+
+4. HyperLPR3 Pretrained ONNX Models (`models/hyperlpr3/*.onnx`)
+   - License: Apache License 2.0
+   - Source: https://github.com/szad670401/HyperLPR

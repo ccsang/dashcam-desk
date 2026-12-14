@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { constants } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { access, chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -119,18 +119,37 @@ function sign(path, entitlementsPath) {
   }
 }
 
+async function findPackageManifest(require, name) {
+  try {
+    return require.resolve(`${name}/package.json`);
+  } catch {
+    if (name === 'quickjs-wasi') {
+      return join(dirname(require.resolve('quickjs-wasi/quickjs.wasm')), 'package.json');
+    }
+    let dir = dirname(require.resolve(name));
+    while (true) {
+      const candidate = join(dir, 'package.json');
+      try {
+        const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+        if (parsed.name === name) return candidate;
+      } catch {
+        /* Continue walking up to package root. */
+      }
+      const parent = dirname(dir);
+      if (parent === dir) {
+        return join(dirname(require.resolve(name)), 'package.json');
+      }
+      dir = parent;
+    }
+  }
+}
+
 async function copyServerDependencies(destination) {
   const copied = new Map();
   const nativeBindings = [];
   async function copyDependency(name, from) {
     const require = createRequire(join(from, 'package.json'));
-    let manifest;
-    try {
-      manifest = require.resolve(`${name}/package.json`);
-    } catch {
-      manifest = name === 'quickjs-wasi' ? join(dirname(require.resolve('quickjs-wasi/quickjs.wasm')), 'package.json') :
-        join(dirname(require.resolve(name)), 'package.json');
-    }
+    const manifest = await findPackageManifest(require, name);
     const previous = copied.get(name);
     if (previous === manifest) return;
     if (previous) throw Error(`服务器依赖有多份版本：${name}`);
@@ -144,8 +163,20 @@ async function copyServerDependencies(destination) {
       recursive: true,
       dereference: true,
       filter(file) {
-        const [folder, prebuild] = relative(source, file).split(sep);
-        if (folder === 'prebuilds') return !prebuild || macPrebuilds(prebuild);
+        const parts = relative(source, file).split(sep);
+        const [folder, sub1, sub2, sub3] = parts;
+        if (name === 'onnxruntime-node') {
+          if (folder === 'script') return false;
+          if (folder === 'bin') {
+            if (!sub1) return true;
+            if (!sub1.startsWith('napi-v')) return false;
+            if (!sub2) return true;
+            if (sub2 !== 'darwin') return false;
+            if (!sub3) return true;
+            return sub3 === process.arch;
+          }
+        }
+        if (folder === 'prebuilds') return !sub1 || macPrebuilds(sub1);
         return !folder.startsWith('.') && !folder.endsWith('.d.ts') &&
           !['node_modules', 'test', 'tests', 'types', 'deps', 'binding.cc', 'binding.gyp'].includes(folder);
       },
@@ -160,10 +191,34 @@ async function copyServerDependencies(destination) {
       }
       if (!nativeBindings.length) throw Error('找不到本机的 classic-level macOS 预编译依赖。');
     }
+    if (name === 'onnxruntime-node') {
+      const ortDylibs = [];
+      const ortNodes = [];
+      const binRoot = join(target, 'bin');
+      const walkOrt = async (dir) => {
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            await walkOrt(full);
+          } else if (entry.name.endsWith('.dylib')) {
+            ortDylibs.push(full);
+          } else if (entry.name.endsWith('.node')) {
+            ortNodes.push(full);
+          }
+        }
+      };
+      await walkOrt(binRoot).catch(() => {});
+      if (!ortDylibs.length || !ortNodes.length) {
+        throw Error(`找不到本机的 onnxruntime-node macOS (${process.arch}) 预编译依赖。`);
+      }
+      // Sign dylib dependencies before the .node binding that loads them.
+      nativeBindings.push(...ortDylibs, ...ortNodes);
+    }
     for (const dependency of Object.keys(dependencies ?? {})) await copyDependency(dependency, source);
   }
   await copyDependency('classic-level', root);
   await copyDependency('quickjs-wasi', root);
+  await copyDependency('onnxruntime-node', root);
   return nativeBindings;
 }
 
@@ -209,10 +264,10 @@ async function packageApp(output) {
       'desktop/mygo/store.mjs',
       'desktop/shared/recovery-draft.mjs',
       'desktop/shared/test-network.mjs',
-      'scripts/hyperlpr-json.py',
       'scripts/plate-target-json.py',
       'scripts/track-target.py',
       'scripts/vision-text-json.swift',
+      'models/hyperlpr3',
       'config/violation-rules.json',
       ...(production ? [
         'scripts/reverse-geocode-json.swift',

@@ -131,7 +131,6 @@ export async function prepareMyGoWorkspace(profileRoot, appRoot) {
 async function copyWorkspaceResources(workspaceRoot, appRoot, extra = []) {
   // Local recognizers resolve these packaged resources from the workspace.
   for (const file of [
-    'scripts/hyperlpr-json.py',
     'scripts/plate-target-json.py',
     'scripts/track-target.py',
     'scripts/vision-text-json.swift',

@@ -360,7 +360,7 @@ void test('AC-2, AC-3 & AC-4: geo A/B switch, secretBindings host injection & re
   try {
     // Configure Amap & Plate plugins independently
     await registry.update(amap.manifest.id, { secrets: { amap_web_key: 'amap-secret-aaa' }, config: { city: '440300' } });
-    await registry.update('builtin.plate.hyperlpr3', { config: { pythonPath: '/tmp/py-hyper', confidence: 0.85 } });
+    await registry.update('builtin.plate.hyperlpr3', { config: { modelDir: '/tmp/hyper-models', confidence: 0.85 } });
     await registry.update('builtin.plate.aux-onnx', { config: { pythonPath: '/tmp/py-aux', modelDir: '/tmp/aux-dir', confidence: 0.92 } });
 
     const previewB = await registry.preview(geoBDir);
@@ -374,7 +374,8 @@ void test('AC-2, AC-3 & AC-4: geo A/B switch, secretBindings host injection & re
     const auxEntry = registry.list().find(p => p.id === 'builtin.plate.aux-onnx')!;
     assert.equal(amapEntry.config.city, '440300');
     assert.equal(geoBEntry.config.city, '310000');
-    assert.equal(hyperEntry.config.pythonPath, '/tmp/py-hyper');
+    assert.equal(hyperEntry.config.modelDir, '/tmp/hyper-models');
+    assert.equal(hyperEntry.config.confidence, 0.85);
     assert.equal(auxEntry.config.pythonPath, '/tmp/py-aux');
     assert.equal(auxEntry.config.modelDir, '/tmp/aux-dir');
 
