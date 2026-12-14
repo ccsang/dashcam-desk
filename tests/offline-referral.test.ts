@@ -10,7 +10,12 @@ import {localSubmissionAdapter} from '../lib/submission/queue.ts';
 import {caseStates} from '../lib/history/lifecycle.ts';
 import {reviewIssues} from '../lib/review/readiness.ts';
 import {readOfflineReport} from '../lib/history/offline-report.ts';
-import {renderOfflineReport} from '../lib/export/case-summary.ts';
+import {
+  OFFLINE_REPORT_REGIONS,
+  effectiveOfflineChannel,
+  isPlainPhoneNumber,
+  renderOfflineReport,
+} from '../lib/export/case-summary.ts';
 
 void test('offline referral persists independently of evidence/export, cancels waiting jobs and excludes platform operations',async ()=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'offline-referral-'))),db=join(root,'index.sqlite');
@@ -63,9 +68,18 @@ void test('offline referral persists independently of evidence/export, cancels w
     assert.match(text, /举报人姓名：测试 姓名\n举报人报警电话：13900000000/u);
     assert.match(text, /事发时间：2026-10-13 08:00:08\n事发地点：导出时道路/u);
     assert.match(text, /车牌号码：未能辨认/u);
-    assert.match(text, /举报渠道：交警窗口/u);
-    assert.match(text, /行车记录仪原视频：另附 original_02\.mov$/u);
+    assert.match(text, /举报渠道：交警窗口$/u);
+    assert.doesNotMatch(text, /行车记录仪原视频/u);
     assert.doesNotMatch(text, /original\.mp4|upload\.mp4|证据图片|车牌反光|\/api\/local/u);
+    assert.equal(isPlainPhoneNumber('abc123def456'), false);
+    assert.equal(isPlainPhoneNumber('13900000000'), true);
+    assert.equal(isPlainPhoneNumber('0755-83333333'), true);
+    assert.deepEqual(
+      [...(OFFLINE_REPORT_REGIONS.find((r) => r.id === 'shenzhen')?.channels ?? [])],
+      ['三长信箱', '873 留言板', '民意速办', '其他'],
+    );
+    assert.equal(effectiveOfflineChannel('其他', '深圳市长热线'), '深圳市长热线');
+    assert.equal(effectiveOfflineChannel('民意速办', '忽略'), '民意速办');
     writeFileSync(metadataPath, JSON.stringify({ ...metadata, event: { ...metadata.event, eventSourceVideoId: 'linked-file' } }));
     assert.equal((await readOfflineReport(index, photo.id))?.originalVideo, undefined);
     rmSync(metadataPath);

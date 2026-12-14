@@ -39,7 +39,7 @@ type LicensePrompt = {
 
 async function pluginRequest<T>(path = '', method = 'GET', body?: unknown): Promise<T> {
   const bridge = window.evidenceDesktop?.pluginMarketRequest;
-  if (!bridge) throw new Error('插件市场需要 MyGo 桌面窗口。');
+  if (!bridge) throw new Error('插件市场需要证据台桌面窗口。');
   return await bridge(path, method, body) as T;
 }
 

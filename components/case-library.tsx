@@ -973,7 +973,7 @@ export function CaseLibrary({
           <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
             <div className="space-y-5">
               {!history.length ? (
-                <div className="max-w-3xl">
+                <div className="w-full">
                   <Preview
                     key={record.thumbnailUrl}
                     src={record.thumbnailUrl}
@@ -1019,9 +1019,8 @@ export function CaseLibrary({
               </div>
             </div>
             <aside className="self-start space-y-5 rounded-md border bg-card p-5">
-              {receiptExport ? (
+              {receiptExport && !offlineFeedback ? (
                 <SubmissionEvidence
-                  offlineFeedback={offlineFeedback}
                   key={`${record.caseId}:${receiptExport.caseId}`}
                   eventId={record.caseId}
                   exportId={receiptExport.caseId}

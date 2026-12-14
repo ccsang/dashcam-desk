@@ -10,11 +10,16 @@ import {
   ComboboxItem,
   ComboboxEmpty,
 } from './ui/combobox';
+
+const DEFAULT_MAX_VISIBLE = 80;
+
 /** Free input remains authoritative; choosing a suggestion is explicit. */
 export function EditableChoice({
   id,
   value,
   options,
+  searchTerms,
+  maxVisible = DEFAULT_MAX_VISIBLE,
   onChange,
   onSearch,
   placeholder,
@@ -24,6 +29,8 @@ export function EditableChoice({
   id: string;
   value: string;
   options: string[];
+  searchTerms?: string[];
+  maxVisible?: number;
   onChange: (value: string, method: 'typing' | 'candidate' | 'clear') => void;
   onSearch?: () => void;
   placeholder: string;
@@ -34,9 +41,22 @@ export function EditableChoice({
   const [searching, setSearching] = React.useState(false);
   const input = React.useRef<HTMLInputElement>(null);
   const { contains } = ComboboxPrimitive.useFilter();
-  const filtered = searching
-    ? options.filter(option => contains(option, value.trim()))
-    : options;
+  const query = value.trim();
+  const filteredAll = React.useMemo(() => {
+    if (!searching || !query) return options;
+    return options.filter((option, index) => {
+      if (contains(option, query)) return true;
+      const extra = searchTerms?.[index];
+      return Boolean(extra && contains(extra, query));
+    });
+  }, [searching, query, options, searchTerms, contains]);
+  const filtered = React.useMemo(
+    () =>
+      filteredAll.length > maxVisible
+        ? filteredAll.slice(0, maxVisible)
+        : filteredAll,
+    [filteredAll, maxVisible],
+  );
   return (
     <Combobox
       items={options}
@@ -105,6 +125,11 @@ export function EditableChoice({
             </ComboboxItem>
           )}
         </ComboboxList>
+        {filteredAll.length > maxVisible ? (
+          <p className="border-t border-border px-2.5 py-1.5 text-[11px] text-muted-foreground">
+            显示前 {maxVisible} / {filteredAll.length} 条，输入代码或关键词精确筛选
+          </p>
+        ) : null}
       </ComboboxContent>
     </Combobox>
   );

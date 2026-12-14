@@ -145,12 +145,16 @@ export function resolvePlatformViolation(
   const trimmedName = name.trim();
   const known: Record<string, PlatformViolationType> = {
     1117: 4,
+    81031: 4,
     81001: 8,
     86371: 3,
+    89370: 3,
+    4608: 3,
     81030: 5,
     1355: 9,
     4312: 9,
     6023: 9,
+    6095: 9,
     '8001C或8001D': 9,
     '8001C': 9,
     '8001D': 9,

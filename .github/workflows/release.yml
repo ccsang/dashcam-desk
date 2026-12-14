@@ -204,7 +204,7 @@ jobs:
             node desktop/mygo/package.mjs --production --allow-adhoc "$OUT_DIR"
           fi
 
-          APP_PATH="$OUT_DIR/证据台 MyGo.app"
+          APP_PATH="$OUT_DIR/Dashcam Desk.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "::error::Packaged bundle not found at $APP_PATH"
             exit 1
@@ -240,7 +240,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          APP_PATH="$RUNNER_TEMP/out/证据台 MyGo.app"
+          APP_PATH="$RUNNER_TEMP/out/Dashcam Desk.app"
           ARTIFACTS_DIR="$RUNNER_TEMP/artifacts"
           DMG_STAGING="$RUNNER_TEMP/dmg-staging"
           DMG_NAME="dashcam-desk-v${RELEASE_VERSION}-darwin-${TARGET_ARCH}.dmg"

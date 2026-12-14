@@ -35,6 +35,7 @@ export interface SubmissionApiResult {
   sourcePath?: string | null;
   logs?: string[];
   profilesRoot?: string | null;
+  saved?: boolean;
   ok?: boolean;
   profileSaved?: boolean;
   localReadProblem?: string | null;

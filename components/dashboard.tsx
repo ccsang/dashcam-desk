@@ -26,7 +26,7 @@ import { caseSubmissionBlock } from '../lib/submission/case-lock';
 import { ManualArchiveProgress } from './manual-archive-progress';
 import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
 import { CaseSummary } from './case-summary';
-import { SubmissionEvidence } from './submission-evidence';
+import { OfflineReporterSettingsCard } from './offline-report';
 import { CaseLibrary, HistoricalExportSummary } from './case-library';
 import { LIBRARY_QUERY_KEY, parseLibraryQuery } from '../lib/ui/library-query';
 import { ReviewRecoveryPanel } from './review-recovery';
@@ -53,7 +53,14 @@ import { useBackgroundExport } from '../hooks/use-background-export';
 import { BackgroundExportTasks } from './background-export-tasks';
 import { useReviewFeatures } from '../hooks/use-review-features';
 import { findReviewNeighbor, useReviewNeighbor } from '../hooks/use-review-neighbor';
-import { classicReview, reviewFeatureBits, reviewFeatureLabels, type ReviewFeature } from '../lib/review/rollout';
+import { pilotReview, reviewFeatureBits } from '../lib/review/rollout';
+import {
+  appBrandName,
+  readLocalePreference,
+  resolveAppLocale,
+  saveLocalePreference,
+  type LocalePreference,
+} from '../lib/ui/brand';
 import { featureUsed, logUsage, measuredFetch, measuredOperation, measuredWorkflow, UsageOperationError, usageIdentity, usageHandoff, type VisitHandoff } from '../lib/telemetry/client';
 import { ReviewGroupNavigation } from './review-group-navigation';
 import { reviewGroupForIssue, type ReviewGroup } from '../lib/review/groups';
@@ -101,6 +108,7 @@ import { displayedFrameTime } from '@/lib/review/frame-step';
 import { loadVideoFrameOffsets } from '@/lib/review/frame-timeline-client';
 import { videoOffsetAt } from '@/lib/media/video-timeline';
 import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
 import {
   resolvedEvidenceOrigin,
   type ReviewDraft,
@@ -368,7 +376,21 @@ function DashboardContent() {
   const submissions=useAutomaticSubmissions();
   const violationCatalog = useViolationCatalog();
   const rollout = useReviewFeatures();
-  const [features, setFeatures] = React.useState(classicReview);
+  const [features, setFeatures] = React.useState(pilotReview);
+  const [localePref, setLocalePref] = React.useState<LocalePreference>('system');
+  const [navLang, setNavLang] = React.useState('zh-CN');
+  React.useEffect(() => {
+    setLocalePref(readLocalePreference());
+    setNavLang(navigator.language || 'zh-CN');
+  }, []);
+  const resolvedLocale = resolveAppLocale(localePref, navLang);
+  const desktopChannel = typeof window !== 'undefined' ? window.evidenceDesktop?.channel : undefined;
+  const brandName = appBrandName(resolvedLocale, desktopChannel);
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title = brandName;
+    document.documentElement.lang = resolvedLocale;
+  }, [brandName, resolvedLocale]);
   const [stateOwner, setStateOwner] = React.useState('');
   const workflowVersion = React.useRef<{id:string; revision:number; reviewRevision:number} | null>(null);
   const [plateReader, setPlateReader] = React.useState<boolean | null>(null);
@@ -531,9 +553,6 @@ function DashboardContent() {
   const [marketState, setMarketState] = React.useState<PluginMarketState>();
   const [tasksOpen, setTasksOpen] = React.useState(false);
   const [tasksCaseQuery, setTasksCaseQuery] = React.useState('');
-  const [reviewStarting, setReviewStarting] = React.useState(false);
-  const reviewStartRef = React.useRef<AbortController | null>(null);
-  const [reviewStartMessage, setReviewStartMessage] = React.useState('');
   const tasksTriggerRef = React.useRef<HTMLButtonElement>(null);
   const mygo = typeof window !== 'undefined' && window.evidenceDesktop?.shell === 'mygo';
   const attentionCount = React.useMemo(() => mygo
@@ -2835,36 +2854,7 @@ function DashboardContent() {
       setHistoryDetailOpen(false);
       setLibraryMount(value => value + 1);
     }
-    setReviewStartMessage('');
     setDesktopView(view);
-  };
-  const resumeMyGoReview = async () => {
-    if (selectedMatch || reviewStartRef.current) return;
-    const controller = new AbortController();
-    reviewStartRef.current = controller;
-    setDesktopView('exports');
-    setReviewStarting(true);
-    setReviewStartMessage('');
-    try {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
-      const response = await fetch('/api/local/history/queue?stage=unreviewed', { signal });
-      if (!response.ok) throw Error('待研判队列读取失败。');
-      const { ids } = await response.json() as { ids: string[] };
-      const event = await findReviewNeighbor(ids, 'review', rollout.features.navigation, signal);
-      if (controller.signal.aborted) return;
-      if (event?.match) {
-        historyQueue.current = ids;
-        setQueueMode('review');
-        openReview(event, 'review');
-      } else {
-        setReviewStartMessage('没有可打开的待研判案件。');
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) setReviewStartMessage(getErrorMessage(error, '待研判队列读取失败。'));
-    } finally {
-      reviewStartRef.current = null;
-      setReviewStarting(false);
-    }
   };
   const exportStageText = detachedAllowed ? backgroundJob.stage : exportStage;
   const currentExportError = exportError ?? (!isExporting && backgroundJob &&
@@ -2872,17 +2862,15 @@ function DashboardContent() {
     ? backgroundJob.stage : null);
   const latestExport = reviewExports.at(-1);
   const isHistoricalExport = Boolean(selectedExport && selectedExport.caseId !== latestExport?.caseId);
-  const caseNavigationDisabled = reviewStarting || switchingReview || (isExporting && !detachedAllowed);
+  const caseNavigationDisabled = switchingReview || (isExporting && !detachedAllowed);
 
   return (
     <main className={`desk-app h-dvh overflow-hidden bg-background text-foreground ${mygo ? 'mygo-workspace' : ''}`}>
       {mygo ? <header className="mygo-titlebar">
-        <div className="mygo-brand"><Image src="/app-icon.png" width={19} height={19} alt="" unoptimized /> MyGo</div>
+        <div className="mygo-brand"><Image src="/app-icon.png" width={19} height={19} alt="" unoptimized /> {brandName}</div>
         <nav aria-label="主导航" className="mygo-primary-nav">
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'exports' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('exports')}>案件库</Button>
-          <Button variant="ghost" size="sm" aria-current={selectedMatch ? 'page' : undefined}
-            disabled={caseNavigationDisabled} onClick={() => void resumeMyGoReview()}>研判</Button>
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'plugins' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('plugins')}>插件</Button>
         </nav>
@@ -2927,7 +2915,7 @@ function DashboardContent() {
               />
               <div className="min-w-0">
                 <p className="truncate text-[15px] font-semibold tracking-tight text-foreground">
-                  {typeof window !== 'undefined' && window.evidenceDesktop?.channel === 'test' ? '证据台测试版' : '证据台'}
+                  {brandName}
                 </p>
               </div>
             </div>
@@ -3113,42 +3101,78 @@ function DashboardContent() {
             {desktopView==='submissions' ? <><BackgroundExportTasks onOpen={openExportTask}/><SubmissionTasks/></> : null}
             {desktopView === 'plugins' ? <PluginMarket onChange={setMarketState} /> : null}
             {desktopView === 'statistics' ? <React.Suspense fallback={<output className="text-sm text-muted-foreground">载入统计…</output>}><StatisticsPage animateTabs={mygo} selection={statisticsSelection} onSelectionChange={setStatisticsSelection} onFilter={filter => { featureUsed('statistics','drill_down','desktop',{source:'statistics'}); setStatisticsFilter(filter); setLibraryMount(n => n + 1); setDesktopView('exports'); }} /></React.Suspense> : null}
-            <section hidden={desktopView !== 'settings'} className="max-w-3xl">
-              <div className="space-y-8">
-                <section className="space-y-4">
-                  <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">导出材料</h2><Button variant="ghost" size="sm" disabled={settingsBusy} onClick={() => openMigrationDialog('export',outputDirectoryDraft)}>迁移已有材料</Button></div>
-                  <div className="flex flex-wrap gap-2">
-                    <Input aria-label="导出位置" value={outputDirectoryDraft} onChange={event=>setOutputDirectoryDraft(event.target.value)} className="min-w-64 flex-1" />
-                    <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseOutputDirectory()}>选择位置</Button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="text-sm text-muted-foreground">保存期限</span>
-                    <select aria-label="导出材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={retentionDays?'custom':'forever'} onChange={event=>setRetentionDays(event.target.value==='forever'?'':'30')}>
-                      <option value="forever">永久</option><option value="custom">自定义</option>
-                    </select>
-                    {retentionDays?<><Input aria-label="导出保存天数" type="number" min="1" max="36500" value={retentionDays} onChange={event=>setRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
-                    <Button className="ml-auto" disabled={settingsBusy} onClick={()=>void saveOutputDirectory(outputDirectoryDraft)}>保存</Button>
-                  </div>
-                </section>
-                <section className="space-y-4 border-t border-border pt-6">
-                  <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">归档材料</h2><Button variant="ghost" size="sm" disabled={settingsBusy} onClick={()=>openMigrationDialog('archive',archiveDirectoryDraft)}>迁移已有材料</Button></div>
-                  <div className="flex flex-wrap gap-2">
-                    <Input aria-label="归档位置" value={archiveDirectoryDraft} onChange={event=>setArchiveDirectoryDraft(event.target.value)} className="min-w-64 flex-1" />
-                    <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseArchiveDirectory()}>选择位置</Button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="text-sm text-muted-foreground">保存期限</span>
-                    <select aria-label="归档材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={archiveRetentionDays?'custom':'forever'} onChange={event=>setArchiveRetentionDays(event.target.value==='forever'?'':'30')}>
-                      <option value="forever">永久</option><option value="custom">自定义</option>
-                    </select>
-                    {archiveRetentionDays?<><Input aria-label="归档保存天数" type="number" min="1" max="36500" value={archiveRetentionDays} onChange={event=>setArchiveRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
-                    <Button className="ml-auto" disabled={settingsBusy} onClick={()=>void saveArchiveDirectory(archiveDirectoryDraft)}>保存</Button>
-                  </div>
-                  {archiveRetentionDays?<p className="text-xs text-muted-foreground">到期后删除归档；归档可能是材料的唯一副本。</p>:null}
-                </section>
-                {retentionDays || archiveRetentionDays?<p className="text-xs text-muted-foreground">期限从导出或归档当天开始计算，到期后自动清理。</p>:null}
-                {settingsError && !migrationDialog?<p role="alert" className="text-sm text-destructive">{settingsError}</p>:null}
-                {desktopView === 'settings' && !mygo ? <AmapSettings /> : null}
+            <section hidden={desktopView !== 'settings'} className="mx-auto w-full max-w-5xl py-2">
+              <div className="grid items-start gap-5 lg:grid-cols-2">
+                <div className="space-y-5">
+                  <section className="space-y-4 rounded-lg border border-border bg-card p-4">
+                    <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">导出材料</h2><Button variant="ghost" size="sm" disabled={settingsBusy} onClick={() => openMigrationDialog('export',outputDirectoryDraft)}>迁移已有材料</Button></div>
+                    <div className="flex flex-wrap gap-2">
+                      <Input aria-label="导出位置" value={outputDirectoryDraft} onChange={event=>setOutputDirectoryDraft(event.target.value)} className="min-w-48 flex-1" />
+                      <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseOutputDirectory()}>选择位置</Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-sm text-muted-foreground">保存期限</span>
+                      <select aria-label="导出材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={retentionDays?'custom':'forever'} onChange={event=>setRetentionDays(event.target.value==='forever'?'':'30')}>
+                        <option value="forever">永久</option><option value="custom">自定义</option>
+                      </select>
+                      {retentionDays?<><Input aria-label="导出保存天数" type="number" min="1" max="36500" value={retentionDays} onChange={event=>setRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
+                      <Button className="ml-auto" size="sm" disabled={settingsBusy} onClick={()=>void saveOutputDirectory(outputDirectoryDraft)}>保存</Button>
+                    </div>
+                  </section>
+                  <section className="space-y-4 rounded-lg border border-border bg-card p-4">
+                    <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">归档材料</h2><Button variant="ghost" size="sm" disabled={settingsBusy} onClick={()=>openMigrationDialog('archive',archiveDirectoryDraft)}>迁移已有材料</Button></div>
+                    <div className="flex flex-wrap gap-2">
+                      <Input aria-label="归档位置" value={archiveDirectoryDraft} onChange={event=>setArchiveDirectoryDraft(event.target.value)} className="min-w-48 flex-1" />
+                      <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseArchiveDirectory()}>选择位置</Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-sm text-muted-foreground">保存期限</span>
+                      <select aria-label="归档材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={archiveRetentionDays?'custom':'forever'} onChange={event=>setArchiveRetentionDays(event.target.value==='forever'?'':'30')}>
+                        <option value="forever">永久</option><option value="custom">自定义</option>
+                      </select>
+                      {archiveRetentionDays?<><Input aria-label="归档保存天数" type="number" min="1" max="36500" value={archiveRetentionDays} onChange={event=>setArchiveRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
+                      <Button className="ml-auto" size="sm" disabled={settingsBusy} onClick={()=>void saveArchiveDirectory(archiveDirectoryDraft)}>保存</Button>
+                    </div>
+                    {archiveRetentionDays?<p className="text-xs text-muted-foreground">到期后删除归档；归档可能是材料的唯一副本。</p>:null}
+                  </section>
+                  {retentionDays || archiveRetentionDays?<p className="text-xs text-muted-foreground">期限从导出或归档当天开始计算，到期后自动清理。</p>:null}
+                  {settingsError && !migrationDialog?<p role="alert" className="text-sm text-destructive">{settingsError}</p>:null}
+                  {desktopView === 'settings' && !mygo ? <AmapSettings /> : null}
+                </div>
+                <div className="space-y-5">
+                  <section className="space-y-3 rounded-lg border border-border bg-card p-4">
+                    <h2 className="text-sm font-semibold">平台提交登录</h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="mr-auto text-sm text-muted-foreground">{submissions.ready ? '已设置登录态（有效期内自动保持）' : '尚未设置登录态'}</span>
+                      <Button variant="outline" size="sm" onClick={submissions.viewToken}>查看 token</Button>
+                      <Button variant="outline" size="sm" onClick={submissions.login}>更新登录</Button>
+                    </div>
+                  </section>
+                  <OfflineReporterSettingsCard active={desktopView === 'settings'} />
+                  <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
+                    <div>
+                      <h2 className="text-sm font-semibold">违章与举报类别</h2>
+                      <p className="text-xs text-muted-foreground">已载入 {violationCatalog.entries.length} 条违章代码与自定义映射</p>
+                    </div>
+                    <ViolationCatalogManager catalog={violationCatalog} />
+                  </section>
+                  <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
+                    <label htmlFor="app-locale-select" className="text-sm font-semibold">界面语言</label>
+                    <NativeSelect
+                      id="app-locale-select"
+                      value={localePref}
+                      onChange={event => {
+                        const next = event.target.value as LocalePreference;
+                        setLocalePref(next);
+                        saveLocalePreference(next);
+                      }}
+                    >
+                      <option value="system">跟随系统（{resolvedLocale === 'en' ? 'Dashcam Desk' : '证据台'}）</option>
+                      <option value="zh-CN">简体中文（证据台）</option>
+                      <option value="en">English (Dashcam Desk)</option>
+                    </NativeSelect>
+                  </section>
+                </div>
               </div>
               <Dialog open={Boolean(migrationDialog)} onOpenChange={open=>{if(!open&&!migrationRunning){setMigrationDialog(null);setSettingsError(null);}}}>
                 <DialogContent showCloseButton={!migrationRunning}>
@@ -3172,34 +3196,9 @@ function DashboardContent() {
                   </div>}
                 </DialogContent>
               </Dialog>
-              <section className="mt-8 border-t border-border pt-6">
-                <h2 className="text-sm font-medium">平台提交登录</h2>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <span className="mr-auto text-sm text-muted-foreground">{submissions.ready ? '已设置登录态' : '尚未设置登录态'}</span>
-                  <Button variant="outline" onClick={submissions.viewToken}>查看 token</Button>
-                  <Button variant="outline" onClick={submissions.login}>更新登录</Button>
-                </div>
-              </section>
-              <fieldset className="mt-8 space-y-2 border-t border-border pt-4" disabled={!rollout.ready || rollout.saving}>
-                <legend className="text-sm font-medium">研判试用功能</legend>
-                {(Object.keys(reviewFeatureLabels) as ReviewFeature[]).map(key => (
-                  <label key={key} className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={rollout.features[key]} onChange={event => void rollout.update(key, event.target.checked)} />
-                    {reviewFeatureLabels[key]}
-                  </label>
-                ))}
-              </fieldset>
-              {rollout.error ? <Button size="sm" variant="outline" onClick={() => void rollout.load()}>{rollout.error}，重新读取</Button> : null}
-              <section className="mt-8 border-t border-border pt-6">
-                <h2 className="mb-3 text-sm font-medium">违章与举报类别</h2>
-                <ViolationCatalogManager catalog={violationCatalog} />
-              </section>
             </section>
             {desktopView === 'exports' ? (
               <ReviewRecoveryPanel controller={recovery} className="mb-4" />
-            ) : null}
-            {mygo && desktopView === 'exports' && (reviewStarting || reviewStartMessage) ? (
-              <output className="mygo-library-note">{reviewStarting ? '正在打开待研判案件…' : reviewStartMessage}</output>
             ) : null}
             {desktopView === 'exports' && importMessage ? (
               <output className={`${mygo ? 'w-full ' : ''}mb-3 block text-sm text-primary`}>
@@ -3237,7 +3236,6 @@ function DashboardContent() {
                   setError(null);
                 }}
                 onReview={(event, intent, queue, mode) => {
-                  reviewStartRef.current?.abort();
                   setQueueMode(mode ?? 'review');
                   historyQueue.current = queue ?? [];
                   const value = event as ScanEvent;
@@ -4029,16 +4027,6 @@ function DashboardContent() {
                     ) : null}
                     {mygo && isHistoricalExport && caseState === 'awaiting_submission' ? (
                       <p className="text-xs text-muted-foreground">切换到最新成品后可提交审核。</p>
-                    ) : null}
-                    {selectedExport && offlineStates.includes(caseState) ? (
-                      <SubmissionEvidence
-                        offlineFeedback
-                        showArchive={false}
-                        key={`${selectedEvent.id}:${selectedExport.caseId}`}
-                        eventId={selectedEvent.id}
-                        exportId={selectedExport.caseId}
-                        onSaved={() => setHistoryRefresh((n) => n + 1)}
-                      />
                     ) : null}
                   </aside>
                 ) : null}

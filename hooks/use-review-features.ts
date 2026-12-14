@@ -1,13 +1,13 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  classicReview,
+  pilotReview,
   readReviewFeatures,
   type ReviewFeature,
 } from '../lib/review/rollout';
 
 export function useReviewFeatures() {
-  const [features, setFeatures] = useState(classicReview);
+  const [features, setFeatures] = useState(pilotReview);
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');

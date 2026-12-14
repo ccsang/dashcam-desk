@@ -104,6 +104,9 @@ export function SubmissionProvider({
   const [loginOpen, setLoginOpen] = React.useState(false);
   const [tokenOpen, setTokenOpen] = React.useState(false);
   const [profileReady, setProfileReady] = React.useState(false);
+  const [profilePreview, setProfilePreview] = React.useState<
+    import('../lib/submission/check-session').SessionProfilePreview | null
+  >(null);
   const [timing, setTiming] = React.useState<SubmissionTiming>(immediateSubmission);
   const [intent, setIntent] = React.useState<{
       ids: string[];
@@ -154,6 +157,7 @@ export function SubmissionProvider({
       setArchiveProgressDismissals(data.archiveProgressDismissals ?? {});
     setReady(data.auth.ready);
     setProfileReady(Boolean(data.auth.profileReady));
+    setProfilePreview(data.auth.profilePreview ?? null);
     if (data.tokenWatch) setTokenWatch(data.tokenWatch);
     const next = submissionHistoryRevision(data.jobs);
     if (signature.current !== next) {
@@ -710,6 +714,8 @@ export function SubmissionProvider({
           onOpenChange={setLoginOpen}
           onUpdated={refresh}
           profileReady={profileReady}
+          authReady={ready}
+          profilePreview={profilePreview}
           waiting={jobs.some((job) => job.state === 'auth_required')}
           tokenWatch={tokenWatch}
           transportOnboarding={transportOnboarding}

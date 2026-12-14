@@ -131,6 +131,7 @@ test('SubmissionQueue extracts auto-discovered profile from local-check and save
     }),
   );
 
+  let restoredQueue: SubmissionQueue | undefined;
   try {
     const partial = await queue.checkLocalToken(validToken, { name: '缺字段' });
     assert.equal(partial.status, 'valid');
@@ -161,7 +162,22 @@ test('SubmissionQueue extracts auto-discovered profile from local-check and save
     assert.equal(queue.auth().profileReady, true);
     assert.equal(queue.auth().profilePreview?.mobileMasked, '138****8000');
     assert.equal(profileStore.load()?.name, '陈测试');
+    assert.equal(profileStore.loadSession()?.token, validToken);
+
+    restoredQueue = new SubmissionQueue(
+      index,
+      localSubmissionAdapter(index, async () => ''),
+      fetch,
+      new LocalSubmissionProfileStore(join(root, 'profile.json')),
+    );
+    assert.equal(restoredQueue.auth().ready, true);
+    assert.equal(restoredQueue.tokenForDisplay(), validToken);
+    restoredQueue.clearSession();
+    assert.equal(profileStore.loadSession(), null);
+    assert.equal(profileStore.load(), null);
   } finally {
+    restoredQueue?.stop();
+    queue.stop();
     index.close();
     await rm(root, { recursive: true, force: true });
   }

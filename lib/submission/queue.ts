@@ -374,7 +374,13 @@ export class SubmissionQueue {
     this.onScheduledIssue = onScheduledIssue;
     this.onTransition = onTransition;
     this.defaultChannel = defaultChannel;
-    this.profile = profileStore?.load() ?? null;
+    const savedSession = profileStore?.loadSession?.() ?? null;
+    this.session = savedSession;
+    this.profile =
+      (savedSession ? submissionProfile(savedSession) : null) ??
+      profileStore?.load() ??
+      null;
+    this.activeTokenVerified = Boolean(savedSession);
     for (const job of this.list()) {
       if (job.state === 'submitting')
         this.update(job, {
@@ -399,11 +405,24 @@ export class SubmissionQueue {
           reportCandidateCount: undefined,
           message: '旧回执查询已恢复，登录后将自动补查',
         });
-      else if (pending.has(job.state))
-        this.update(job, {
-          state: 'auth_required',
-          message: '请提供本次登录信息后继续。',
-        }, 'interrupted');
+      else if (pending.has(job.state)) {
+        const canResume =
+          savedSession &&
+          (!job.owner || job.owner === sessionOwner(savedSession));
+        this.update(
+          job,
+          canResume
+            ? {
+                state: 'queued',
+                message: this.waitingMessage(job),
+              }
+            : {
+                state: 'auth_required',
+                message: '请提供本次登录信息后继续。',
+              },
+          'interrupted',
+        );
+      }
       else if (job.state === 'succeeded' && !job.applied)
         this.store.applyAutomaticSubmission(job);
     }
@@ -626,6 +645,7 @@ export class SubmissionQueue {
     const session = { ...parsed, token: selectedToken };
     const profile = submissionProfile(session);
     this.profileStore?.save(profile);
+    this.profileStore?.saveSession?.(session);
     this.profile = profile;
     this.activeTokenVerified =
       source !== 'manual' &&
@@ -666,6 +686,7 @@ export class SubmissionQueue {
   pauseForTokenRefresh(message = '等待微信写入新的登录态') {
     this.reviewSyncController?.abort();
     this.session = null;
+    this.profileStore?.clearSession?.();
     this.verifiedLocalToken = null;
     this.activeTokenVerified = false;
     this.authGeneration++;

@@ -17,6 +17,7 @@ import {
   clampReviewVideoPan,
   clampReviewVideoZoom,
   reviewImageLayout,
+  shouldResetViewportTransform,
   wheelReviewVideoZoom,
   zoomReviewVideoAt,
   REVIEW_VIDEO_MAX_ZOOM,
@@ -85,7 +86,8 @@ export function ReviewVideoViewport({
   onLeaveSelectedFrame,
   onFirstFrameReady,
 }: ReviewVideoViewportProps) {
-  const mediaIdentity = `${eventId ?? ''}\u0000${sourceKey}\u0000${src ?? ''}\u0000${sourceFingerprint ?? ''}`;
+  const caseIdentity = eventId ?? '';
+  const mediaIdentity = `${caseIdentity}\u0000${sourceKey}\u0000${src ?? ''}\u0000${sourceFingerprint ?? ''}`;
   const viewportRef = React.useRef<HTMLDivElement | null>(null);
   const stageRef = React.useRef<HTMLDivElement | null>(null);
   const nativeRef = React.useRef<MyGoReviewPlayer | null>(null);
@@ -111,16 +113,25 @@ export function ReviewVideoViewport({
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [isPlaying, setIsPlaying] = React.useState(false);
   const [mediaState, setMediaState] = React.useState<'loading'|'ready'|'seeking'|'failed'>(playbackSrc?'loading':'failed');
+  const [previousCase, setPreviousCase] = React.useState(caseIdentity);
   const [previousMedia, setPreviousMedia] = React.useState(mediaIdentity);
-  if (previousMedia !== mediaIdentity) {
-    // Replace the media while keeping one viewport and one toolbar in the layout.
+  if (previousCase !== caseIdentity) {
+    setPreviousCase(caseIdentity);
     setPreviousMedia(mediaIdentity);
     setRatio(FALLBACK_VIDEO_RATIO);
     setMediaState(playbackSrc ? 'loading' : 'failed');
     setIsPlaying(false);
     setIsPanning(false);
-    setZoom(REVIEW_VIDEO_MIN_ZOOM);
-    setPan({x: 0, y: 0});
+    if (shouldResetViewportTransform(previousCase, caseIdentity)) {
+      setZoom(REVIEW_VIDEO_MIN_ZOOM);
+      setPan({x: 0, y: 0});
+    }
+  } else if (previousMedia !== mediaIdentity) {
+    // Keep zoom, pan, and aspect ratio when advancing across relay segments of the same case.
+    setPreviousMedia(mediaIdentity);
+    setMediaState(playbackSrc ? 'loading' : 'failed');
+    setIsPlaying(false);
+    setIsPanning(false);
   }
   const zoomRef = React.useRef(zoom);
   const panRef = React.useRef(pan);
@@ -156,13 +167,16 @@ export function ReviewVideoViewport({
   React.useLayoutEffect(() => {
     zoomRef.current = REVIEW_VIDEO_MIN_ZOOM;
     panRef.current = {x: 0, y: 0};
+    if (document.fullscreenElement && document.fullscreenElement === viewportRef.current) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, [caseIdentity]);
+
+  React.useLayoutEffect(() => {
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag && stageRef.current?.hasPointerCapture(drag.pointerId)) {
       stageRef.current.releasePointerCapture(drag.pointerId);
-    }
-    if (document.fullscreenElement && document.fullscreenElement === viewportRef.current) {
-      void document.exitFullscreen().catch(() => {});
     }
   }, [mediaIdentity]);
 

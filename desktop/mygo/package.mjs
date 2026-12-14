@@ -73,7 +73,9 @@ if (plateData !== undefined) {
   }
 }
 
-const name = production ? '证据台 MyGo' : '证据台 MyGo 试用版';
+const name = production ? 'Dashcam Desk' : 'Dashcam Desk Preview';
+const zhDisplayName = production ? '证据台' : '证据台试用版';
+const enDisplayName = production ? 'Dashcam Desk' : 'Dashcam Desk Preview';
 const bundleId = production ? 'com.accidant.desktop.mygo' : 'com.accidant.desktop.mygo.trial';
 const requestedIdentity = process.env.ACCIDANT_MYGO_SIGN_IDENTITY?.trim();
 const signingMode = resolveSigningMode({ production, allowAdhoc, requestedIdentity });
@@ -91,7 +93,7 @@ function findProductionSigning(requested) {
   }
   const [selected] = matches;
   if (!/^(Apple Development|Mac Developer|Developer ID Application):/u.test(selected.name)) {
-    throw Error('MyGo 正式版需要 Apple Development、Mac Developer 或 Developer ID Application 证书。');
+    throw Error('正式版需要 Apple Development、Mac Developer 或 Developer ID Application 证书。');
   }
   return selected;
 }
@@ -106,8 +108,8 @@ function sign(path, entitlementsPath) {
     execFileSync('/usr/bin/codesign', ['--force', '--sign', signingIdentity, ...options, ...entitlements, path], { stdio: 'pipe' });
   } catch (cause) {
     throw Error(production
-      ? `MyGo 正式版签名失败，请检查签名证书、钥匙串权限和时间戳服务：${path}`
-      : 'MyGo 试用版签名失败，请检查本机签名权限或使用默认临时签名。', { cause });
+      ? `正式版签名失败，请检查签名证书、钥匙串权限和时间戳服务：${path}`
+      : '试用版签名失败，请检查本机签名权限或使用默认临时签名。', { cause });
   }
 }
 
@@ -241,12 +243,28 @@ async function packageApp(output) {
       packageVersion,
       process.env.ACCIDANT_DESKTOP_BUILD_VERSION,
     );
+    await mkdir(join(resources, 'zh-Hans.lproj'), { recursive: true });
+    await mkdir(join(resources, 'en.lproj'), { recursive: true });
+    await writeFile(
+      join(resources, 'zh-Hans.lproj', 'InfoPlist.strings'),
+      `"CFBundleDisplayName" = "${zhDisplayName}";\n"CFBundleName" = "${zhDisplayName}";\n`,
+    );
+    await writeFile(
+      join(resources, 'en.lproj', 'InfoPlist.strings'),
+      `"CFBundleDisplayName" = "${enDisplayName}";\n"CFBundleName" = "${enDisplayName}";\n`,
+    );
     await writeFile(join(contents, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleDisplayName</key><string>${name}</string>
   <key>CFBundleName</key><string>${name}</string>
+  <key>LSHasLocalizedDisplayName</key><true/>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>en</string>
+  </array>
   <key>CFBundleExecutable</key><string>evidence-mygo</string>
   <key>CFBundleIdentifier</key><string>${bundleId}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

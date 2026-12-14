@@ -204,16 +204,117 @@ export function renderCaseSummary(snapshot: CaseSummarySnapshot): string {
   return ['举报信息', ...eventRows, '附件：', attachment, ''].join('\n');
 }
 
+export const OFFLINE_REPORT_REGIONS = [
+  {
+    id: 'shenzhen',
+    label: '深圳',
+    channels: ['三长信箱', '873 留言板', '民意速办', '其他'] as const,
+  },
+  {
+    id: 'guangzhou',
+    label: '广州',
+    channels: ['广州交警报料台', '12345 政务服务便民热线', '其他'] as const,
+  },
+  {
+    id: 'dongguan',
+    label: '东莞',
+    channels: ['东莞交警留言反馈', '12345 政务服务便民热线', '其他'] as const,
+  },
+  {
+    id: 'nanning',
+    label: '南宁',
+    channels: ['南宁微交管/网上督察', '12345 政务服务便民热线', '其他'] as const,
+  },
+  {
+    id: 'other',
+    label: '其他地区',
+    channels: ['12345 政务服务便民热线', '交警窗口/局长信箱', '其他'] as const,
+  },
+] as const;
+
+export type OfflineReportRegionId = (typeof OFFLINE_REPORT_REGIONS)[number]['id'];
+
+export interface OfflineReporterSettings {
+  name: string;
+  phone: string;
+  region: OfflineReportRegionId;
+  channel: string;
+  customChannel: string;
+}
+
+export const defaultOfflineReporterSettings: OfflineReporterSettings = {
+  name: '',
+  phone: '',
+  region: 'shenzhen',
+  channel: '三长信箱',
+  customChannel: '',
+};
+
+/** True when value looks like a dialable phone number rather than an encrypted/opaque platform ID. */
+export function isPlainPhoneNumber(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /[a-zA-Z]/u.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/gu, '');
+  return /^[0-9+\-\s()]{5,30}$/u.test(trimmed) && digits.length >= 5;
+}
+
+export function offlineRegionChannels(regionId: string): readonly string[] {
+  return (
+    OFFLINE_REPORT_REGIONS.find((r) => r.id === regionId)?.channels ??
+    OFFLINE_REPORT_REGIONS[OFFLINE_REPORT_REGIONS.length - 1].channels
+  );
+}
+
+export function effectiveOfflineChannel(
+  channel: string,
+  customChannel: string,
+): string {
+  return channel === '其他' ? customChannel.trim() || '其他' : channel.trim();
+}
+
+export function parseOfflineReporterSettings(
+  value: unknown,
+): OfflineReporterSettings {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw Error('线下举报默认设置格式无效。');
+  }
+  const raw = value as Record<string, unknown>;
+  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 100) : '';
+  const phone = typeof raw.phone === 'string' ? raw.phone.trim().slice(0, 100) : '';
+  const regionRaw = typeof raw.region === 'string' ? raw.region : 'shenzhen';
+  const region: OfflineReportRegionId = OFFLINE_REPORT_REGIONS.some(
+    (r) => r.id === regionRaw,
+  )
+    ? (regionRaw as OfflineReportRegionId)
+    : 'shenzhen';
+  const validChannels = offlineRegionChannels(region);
+  const channelRaw =
+    typeof raw.channel === 'string' ? raw.channel.trim().slice(0, 100) : '';
+  const channel = validChannels.includes(channelRaw)
+    ? channelRaw
+    : validChannels[0];
+  const customChannel =
+    typeof raw.customChannel === 'string'
+      ? raw.customChannel.trim().slice(0, 100)
+      : '';
+  return { name, phone, region, channel, customChannel };
+}
+
 export interface OfflineReportMaterials {
   snapshot: CaseSummarySnapshot;
   reporter: { name: string; phone: string };
+  savedChannel?: {
+    region: OfflineReportRegionId;
+    channel: string;
+    customChannel: string;
+  };
   originalVideo?: string;
   exportFolder?: string;
   needsReexport?: boolean;
 }
 
 export function renderOfflineReport(
-  { snapshot, originalVideo }: OfflineReportMaterials,
+  { snapshot }: OfflineReportMaterials,
   { name, phone, channel }: { name: string; phone: string; channel: string },
 ): string {
   const details = caseSummaryRows(snapshot)
@@ -228,7 +329,6 @@ export function renderOfflineReport(
     `举报人报警电话：${display(phone, 100)}`,
     ...details,
     `举报渠道：${display(channel, 100)}`,
-    `行车记录仪原视频：${originalVideo ? `另附 ${originalVideo}` : '待补充'}`,
   ].join('\n');
 }
 

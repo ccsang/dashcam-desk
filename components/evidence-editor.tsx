@@ -20,6 +20,12 @@ import {
   DropdownMenuItem,
 } from './ui/dropdown-menu';
 import { Popover, PopoverTrigger, PopoverContent } from './ui/popover';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from './ui/tooltip';
 import { Skeleton } from './ui/skeleton';
 import { TaskFeedback } from './task-feedback';
 import { videoTimeAt } from '@/lib/media/video-timeline';
@@ -172,22 +178,29 @@ export function EvidenceEditor({
             if (next) onChange(next, 'adjust', role);
           };
           const replaceAction = (
-            <Button
-              size="sm"
-              variant="outline"
-              className={wideRail ? 'review-evidence-replace h-6 gap-1 px-2 text-[11px]' : 'h-7 px-2 text-xs'}
-              disabled={!captureReady}
-              aria-label={`将当前帧设为${labels[role]}`}
-              title="暂停并取当前画面替换此截图"
-              onClick={async () => {
-                onActiveRoleChange?.(role);
-                const current = await capture();
-                if (current) set(current.videoId, current.offset);
-              }}
-            >
-              <Camera className={wideRail ? 'size-3' : 'size-3.5'} />
-              {wideRail || compact ? '用当前帧替换' : '替换为当前帧'}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    className="review-evidence-replace size-6 shrink-0"
+                    disabled={!captureReady}
+                    aria-label={`用当前帧替换${labels[role]}`}
+                    title="用当前帧替换"
+                    onClick={async () => {
+                      onActiveRoleChange?.(role);
+                      const current = await capture();
+                      if (current) set(current.videoId, current.offset);
+                    }}
+                  />
+                }
+              >
+                <Camera className="size-3.5" aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="top">用当前帧替换</TooltipContent>
+            </Tooltip>
           );
           const caption = (
               <div className="review-evidence-caption flex items-center justify-between gap-1 text-xs">
@@ -199,6 +212,7 @@ export function EvidenceEditor({
                   aria-label={`${labels[role]}：车牌${targetPlate || ''}最清楚`}
                   title="选为车牌最清楚的一张"
                 /> : null}
+                {wideRail ? replaceAction : null}
                 <Popover>
                   <PopoverTrigger
                     render={
@@ -378,17 +392,7 @@ export function EvidenceEditor({
                   </div>
                 ) : null}
               </div>
-              {wideRail ? (
-                <>
-                  {caption}
-                  <div className="review-evidence-actions flex items-center justify-between gap-1 px-1">
-                    {replaceAction}
-                    <span className="truncate text-[11px] text-muted-foreground">
-                      {frame?.plateReadable ? '清晰帧' : ''}
-                    </span>
-                  </div>
-                </>
-              ) : null}
+              {wideRail ? caption : null}
               {!wideRail ? (
               <div className="flex flex-wrap items-center justify-between gap-1">
                 {!compact ? <span title={video && frame ? `${video.name} · ${frame.offsetSeconds.toFixed(2)} 秒` : undefined} className="font-mono text-[11px] tabular-nums text-muted-foreground">
@@ -410,6 +414,7 @@ export function EvidenceEditor({
           );
         });
   return (
+    <TooltipProvider delay={200}>
     <div className="space-y-1">
       {spacing && !wideRail ? (
         <p
@@ -445,5 +450,6 @@ export function EvidenceEditor({
         ) : null}
       </RadioGroup>
     </div>
+    </TooltipProvider>
   );
 }

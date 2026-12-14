@@ -50,10 +50,11 @@ void test('item 2: video clock calibration only prompts in list when start time 
   assert.match(dashboard, /shouldPromptVideoClockCalibration\(result\?\.clockVideos,\s*result\?\.stats\.unmatched\)/u);
 });
 
-void test('item 3: evidence cards expose direct 用当前帧替换 button and popover avoids card overflow clipping', () => {
+void test('item 3: evidence cards expose compact Camera icon button with 用当前帧替换 tooltip and popover avoids overflow clipping', () => {
   const editor = read('components/evidence-editor.tsx');
   const css = read('app/mygo.css');
-  assert.match(editor, /className="review-evidence-actions[^>]*>\s*\{replaceAction\}/u);
+  assert.match(editor, /size="icon-xs"[\s\S]*?<Camera[\s\S]*?<TooltipContent[^>]*>用当前帧替换<\/TooltipContent>/u);
+  assert.match(editor, /\{wideRail \? replaceAction : null\}/u);
   assert.match(editor, /const current = await capture\(\);\s*if \(current\) set\(current\.videoId, current\.offset\);/u);
   assert.match(editor, /<PopoverContent side=\{wideRail \? 'left' : 'bottom'\}[^>]*border border-border bg-card/u);
   const cardRule = /\.mygo-workspace \.review-evidence-layout \.review-evidence-card,\s*\.mygo-workspace \.review-export-frame\s*\{([^}]*)\}/u.exec(css);

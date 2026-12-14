@@ -8,11 +8,23 @@ import {
 import {
   officialViolationSource,
   violationReferenceDetails,
+  violationSearchAliases,
 } from '../lib/ui/violation-options';
 import { Button } from './ui/button';
 import { EditableChoice } from './editable-choice';
 import { ViolationCatalogManager } from './violation-catalog';
 import { ViolationCodeLookup } from './violation-code-lookup';
+
+function formatPenaltySummary(
+  basis: (typeof violationReferenceDetails)[string],
+): string {
+  const parts: string[] = [];
+  if (basis.fineYuan !== null) parts.push(`罚款 ${basis.fineYuan} 元`);
+  else if (basis.standardText) parts.push(basis.standardText);
+  if (basis.points !== null) parts.push(`记 ${basis.points} 分`);
+  if (basis.measures) parts.push(basis.measures);
+  return parts.join(' · ');
+}
 
 export function BehaviorChoice({
   catalog,
@@ -30,12 +42,34 @@ export function BehaviorChoice({
   compact: boolean;
   onType: (text: string) => void;
   onClear: () => void;
-  onSelect: (entry: ViolationEntry, method: 'select' | 'popular' | 'catalog') => void;
+  onSelect: (
+    entry: ViolationEntry,
+    method: 'select' | 'popular' | 'catalog',
+  ) => void;
   onSearch: () => void;
 }) {
-  const entries = catalog.ranked.map(({ entry }) => entry);
+  const entries = React.useMemo(
+    () => catalog.ranked.map(({ entry }) => entry),
+    [catalog.ranked],
+  );
+  const options = React.useMemo(
+    () => entries.map(violationLabel),
+    [entries],
+  );
+  const searchTerms = React.useMemo(
+    () =>
+      entries.map((entry) => {
+        const extra =
+          entry.aliases ??
+          (entry.code ? violationSearchAliases[entry.code] : undefined) ??
+          [];
+        return extra.join(' ');
+      }),
+    [entries],
+  );
   const common = catalog.ranked.filter(({ count }) => count > 0).slice(0, 5);
   const basis = violationReferenceDetails[code];
+  const penaltySummary = basis ? formatPenaltySummary(basis) : '';
   return (
     <div className="space-y-3 pt-1">
       <label className="block text-sm font-medium" htmlFor="case-violationType">
@@ -44,8 +78,9 @@ export function BehaviorChoice({
       <EditableChoice
         id="case-violationType"
         value={name}
-        options={entries.map(violationLabel)}
-        placeholder="搜索代码、行为，或自行填写"
+        options={options}
+        searchTerms={searchTerms}
+        placeholder="搜索代码、行为或俗称（如：压实线、打灯、加塞）"
         triggerLabel="展开举报行为选项"
         clearLabel={name || code ? '清除举报行为' : undefined}
         onSearch={onSearch}
@@ -80,12 +115,13 @@ export function BehaviorChoice({
       {compact ? (
         <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer py-1">
-            {code ? '候选代码 ' + code + ' · 查看依据' : '查询代码依据'}
+            {code ? `代码 ${code} · 查看依据` : '查询代码依据'}
           </summary>
           {basis && (
-            <p className="py-1">
-              {basis.behavior} · {basis.basis} · 罚款 {basis.fineYuan} 元，记{' '}
-              {basis.points} 分
+            <p className="py-1 leading-relaxed">
+              {basis.behavior}
+              {basis.basis ? ` · ${basis.basis}` : ''}
+              {penaltySummary ? ` · ${penaltySummary}` : ''}
             </p>
           )}
           {code.includes('或') && <p>具体分支由审核确定</p>}
@@ -95,7 +131,7 @@ export function BehaviorChoice({
             target="_blank"
             rel="noreferrer"
           >
-            官方代码表（2022）
+            行车取证违法代码库
           </a>
         </details>
       ) : (
@@ -106,14 +142,17 @@ export function BehaviorChoice({
               {code.includes('或') && ' · 具体分支由审核确定'}
             </span>
           )}
-          <ViolationCodeLookup entries={entries} onSelect={entry=>onSelect(entry,'catalog')} />
+          <ViolationCodeLookup
+            entries={entries}
+            onSelect={(entry) => onSelect(entry, 'catalog')}
+          />
         </div>
       )}
       <ViolationCatalogManager
         catalog={catalog}
         compact
         initial={{ code, name }}
-        onSelect={entry=>onSelect(entry,'catalog')}
+        onSelect={(entry) => onSelect(entry, 'catalog')}
       />
     </div>
   );

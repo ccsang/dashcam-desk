@@ -20,7 +20,7 @@ export const pilotReview: ReviewFeatures = {
 };
 export function readReviewFeatures(
   value: unknown,
-  defaults = classicReview,
+  defaults = pilotReview,
 ): ReviewFeatures {
   const features = { ...defaults };
   if (typeof value === 'object' && value !== null) {

@@ -6,11 +6,30 @@ import { ExportFolderButton } from './export-feedback';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from './ui/dialog';
 import { Input } from './ui/input';
+import { NativeSelect } from './ui/native-select';
 import { Textarea } from './ui/textarea';
 import {
+  OFFLINE_REPORT_REGIONS,
+  defaultOfflineReporterSettings,
+  effectiveOfflineChannel,
+  offlineRegionChannels,
   renderOfflineReport,
   type OfflineReportMaterials,
+  type OfflineReportRegionId,
+  type OfflineReporterSettings,
 } from '../lib/export/case-summary';
+
+async function saveOfflineReporterDefaults(
+  settings: OfflineReporterSettings,
+): Promise<OfflineReporterSettings | null> {
+  const response = await fetch('/api/local/settings/offline-reporter', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(settings),
+  });
+  if (!response.ok) return null;
+  return (await response.json()) as OfflineReporterSettings;
+}
 
 export function OfflineReportButton({
   caseId,
@@ -91,29 +110,60 @@ function OfflineReportPreview({
 }: {
   materials: OfflineReportMaterials;
 }) {
+  const initialRegion: OfflineReportRegionId =
+    materials.savedChannel?.region ?? defaultOfflineReporterSettings.region;
+  const initialChannels = offlineRegionChannels(initialRegion);
+  const initialChannel =
+    materials.savedChannel?.channel &&
+    initialChannels.includes(materials.savedChannel.channel)
+      ? materials.savedChannel.channel
+      : initialChannels[0];
   const [name, setName] = React.useState(materials.reporter.name);
   const [phone, setPhone] = React.useState(materials.reporter.phone);
-  const [channel, setChannel] = React.useState('线下向交警举报');
+  const [region, setRegion] = React.useState<OfflineReportRegionId>(initialRegion);
+  const [channel, setChannel] = React.useState(initialChannel);
+  const [customChannel, setCustomChannel] = React.useState(
+    materials.savedChannel?.customChannel ?? '',
+  );
   const [status, setStatus] = React.useState('');
   const previewId = React.useId();
   const preview = React.useRef<HTMLTextAreaElement>(null);
   const timeout = React.useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  const channels = offlineRegionChannels(region);
+  const resolvedChannel = effectiveOfflineChannel(channel, customChannel);
+
+  const persist = React.useCallback(async () => {
+    try {
+      await saveOfflineReporterDefaults({
+        name,
+        phone,
+        region,
+        channel,
+        customChannel,
+      });
+    } catch {
+      /* Preference save failure must not block copying text. */
+    }
+  }, [name, phone, region, channel, customChannel]);
+
   const copy = React.useCallback(async () => {
     const field = preview.current;
     if (!field) return;
     clearTimeout(timeout.current);
+    void persist();
     try {
       await navigator.clipboard.writeText(field.value);
-      setStatus('已复制');
+      setStatus('已复制并记住默认信息');
       timeout.current = setTimeout(() => setStatus(''), 2000);
     } catch {
       setStatus('复制失败，已选中文本，可手动复制。');
       field.focus();
       field.select();
     }
-  }, []);
+  }, [persist]);
+
   React.useEffect(() => {
     const field = preview.current;
     const onCommand = (event: Event) => {
@@ -129,7 +179,7 @@ function OfflineReportPreview({
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="grid gap-1.5" htmlFor={`${previewId}-name`}>
+        <label className="grid gap-1.5 text-sm" htmlFor={`${previewId}-name`}>
           举报人姓名
           <Input
             id={`${previewId}-name`}
@@ -138,35 +188,83 @@ function OfflineReportPreview({
             maxLength={100}
           />
         </label>
-        <label className="grid gap-1.5" htmlFor={`${previewId}-phone`}>
+        <label className="grid gap-1.5 text-sm" htmlFor={`${previewId}-phone`}>
           举报人报警电话
           <Input
             id={`${previewId}-phone`}
             type="tel"
+            placeholder="填写常用联系电话"
             value={phone}
             onChange={(event) => setPhone(event.target.value)}
             maxLength={100}
           />
         </label>
+        <label className="grid gap-1.5 text-sm" htmlFor={`${previewId}-region`}>
+          举报地区
+          <NativeSelect
+            id={`${previewId}-region`}
+            className="w-full"
+            value={region}
+            onChange={(event) => {
+              const nextRegion = event.target.value as OfflineReportRegionId;
+              const nextChannels = offlineRegionChannels(nextRegion);
+              setRegion(nextRegion);
+              if (!nextChannels.includes(channel)) {
+                setChannel(nextChannels[0]);
+              }
+            }}
+          >
+            {OFFLINE_REPORT_REGIONS.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
         <label
-          className="grid gap-1.5 sm:col-span-2"
+          className="grid gap-1.5 text-sm"
           htmlFor={`${previewId}-channel`}
         >
           举报渠道
-          <Input
+          <NativeSelect
             id={`${previewId}-channel`}
+            className="w-full"
             value={channel}
             onChange={(event) => setChannel(event.target.value)}
-            maxLength={100}
-          />
+          >
+            {channels.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </NativeSelect>
         </label>
+        {channel === '其他' ? (
+          <label
+            className="grid gap-1.5 text-sm sm:col-span-2"
+            htmlFor={`${previewId}-custom-channel`}
+          >
+            自定义举报渠道
+            <Input
+              id={`${previewId}-custom-channel`}
+              placeholder="填写举报渠道名称"
+              value={customChannel}
+              onChange={(event) => setCustomChannel(event.target.value)}
+              maxLength={100}
+            />
+          </label>
+        ) : null}
       </div>
       <Textarea
         id={previewId}
         ref={preview}
         aria-label="举报文本"
         className="max-h-60 overflow-y-auto leading-relaxed"
-        value={renderOfflineReport(materials, { name, phone, channel })}
+        value={renderOfflineReport(materials, {
+          name,
+          phone,
+          channel: resolvedChannel,
+        })}
         readOnly
       />
       {materials.needsReexport ? (
@@ -174,10 +272,23 @@ function OfflineReportPreview({
           此材料来自上次导出。要使用当前草稿，请先重新导出。
         </p>
       ) : null}
-      <div className="flex flex-wrap items-start justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {materials.exportFolder ? (
           <ExportFolderButton path={materials.exportFolder} />
         ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            void persist().then(() => {
+              clearTimeout(timeout.current);
+              setStatus('已保存为默认');
+              timeout.current = setTimeout(() => setStatus(''), 2000);
+            });
+          }}
+        >
+          设为默认
+        </Button>
         <Button
           type="button"
           {...{ command: '--copy', commandfor: previewId }}
@@ -189,10 +300,162 @@ function OfflineReportPreview({
           <Copy aria-hidden="true" />
           复制举报材料
         </Button>
-        <output className="self-center text-xs text-muted-foreground">
-          {status}
-        </output>
+        <output className="text-xs text-muted-foreground">{status}</output>
       </div>
     </>
+  );
+}
+
+/** Settings card for persistent default offline reporter name, alarm phone, region and channel. */
+export function OfflineReporterSettingsCard({
+  active = true,
+}: {
+  active?: boolean;
+}) {
+  const [settings, setSettings] = React.useState<OfflineReporterSettings>(
+    defaultOfflineReporterSettings,
+  );
+  const [loaded, setLoaded] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+  const [status, setStatus] = React.useState('');
+  const id = React.useId();
+
+  React.useEffect(() => {
+    if (!active || loaded) return;
+    fetch('/api/local/settings/offline-reporter')
+      .then((res) =>
+        res.ok ? (res.json() as Promise<OfflineReporterSettings>) : null,
+      )
+      .then((data) => {
+        if (data) setSettings(data);
+        setLoaded(true);
+      })
+      .catch(() => setLoaded(true));
+  }, [active, loaded]);
+
+  const channels = offlineRegionChannels(settings.region);
+
+  const handleSave = async () => {
+    setSaving(true);
+    setStatus('');
+    try {
+      const updated = await saveOfflineReporterDefaults(settings);
+      if (updated) setSettings(updated);
+      setStatus(updated ? '已保存' : '保存失败');
+    } catch {
+      setStatus('保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+      <h2 className="text-sm font-semibold">线下举报默认信息</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-name`}>
+          举报人姓名
+          <Input
+            id={`${id}-name`}
+            value={settings.name}
+            disabled={saving}
+            maxLength={100}
+            placeholder="留空则优先使用账号实名"
+            onChange={(e) =>
+              setSettings((s) => ({ ...s, name: e.target.value }))
+            }
+          />
+        </label>
+        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-phone`}>
+          举报人报警电话
+          <Input
+            id={`${id}-phone`}
+            type="tel"
+            value={settings.phone}
+            disabled={saving}
+            maxLength={100}
+            placeholder="填写常用联系电话"
+            onChange={(e) =>
+              setSettings((s) => ({ ...s, phone: e.target.value }))
+            }
+          />
+        </label>
+        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-region`}>
+          默认地区
+          <NativeSelect
+            id={`${id}-region`}
+            className="w-full"
+            disabled={saving}
+            value={settings.region}
+            onChange={(e) => {
+              const region = e.target.value as OfflineReportRegionId;
+              const nextChannels = offlineRegionChannels(region);
+              setSettings((s) => ({
+                ...s,
+                region,
+                channel: nextChannels.includes(s.channel)
+                  ? s.channel
+                  : nextChannels[0],
+              }));
+            }}
+          >
+            {OFFLINE_REPORT_REGIONS.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
+        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-channel`}>
+          默认渠道
+          <NativeSelect
+            id={`${id}-channel`}
+            className="w-full"
+            disabled={saving}
+            value={settings.channel}
+            onChange={(e) =>
+              setSettings((s) => ({ ...s, channel: e.target.value }))
+            }
+          >
+            {channels.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
+        {settings.channel === '其他' ? (
+          <label
+            className="grid gap-1.5 text-sm sm:col-span-2"
+            htmlFor={`${id}-custom-channel`}
+          >
+            自定义举报渠道
+            <Input
+              id={`${id}-custom-channel`}
+              value={settings.customChannel}
+              disabled={saving}
+              maxLength={100}
+              placeholder="填写举报渠道名称"
+              onChange={(e) =>
+                setSettings((s) => ({ ...s, customChannel: e.target.value }))
+              }
+            />
+          </label>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-end gap-3">
+        {status ? (
+          <output className="text-xs text-muted-foreground">{status}</output>
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          disabled={saving}
+          onClick={() => void handleSave()}
+        >
+          {saving ? '保存中…' : '保存'}
+        </Button>
+      </div>
+    </div>
   );
 }

@@ -39,7 +39,7 @@ type sharedDatabaseError string
 func (e sharedDatabaseError) Error() string {
 	switch e {
 	case "busy":
-		return "证据台数据库正在使用。请完全退出另一个证据台，再打开 MyGo。"
+		return "证据台数据库正在使用。请完全退出另一个证据台窗口后重试。"
 	case "incompatible":
 		return "证据台数据库版本或结构与此包不兼容。"
 	default:
@@ -214,10 +214,7 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 	if !smoke {
 		bridge.feedback = systemFeedback()
 	}
-	title := "证据台 MyGo 试用版"
-	if channel == "production" {
-		title = "证据台 MyGo"
-	}
+	title := localizedAppName(detectAppLocale(), channel == "production")
 	mygo.Bind(bridge)
 	mygo.App.SetName(title)
 	var allowed, closing, smokePassed atomic.Bool
@@ -249,7 +246,7 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 		session := mygo.NewEphemeralSession()
 		if err := session.Cookies.Set(mygo.Cookie{Name: "mygo_web_session", Value: server.webSession, Domain: "127.0.0.1",
 			Path: "/api/local", HTTPOnly: true, SameSite: mygo.CookieSameSiteStrict}); err != nil {
-			go fail(errors.New("无法初始化 MyGo 会话"))
+			go fail(errors.New("无法初始化应用会话"))
 			return
 		}
 		titleBarStyle, titleBarHeight := windowTitleBarStyle()
@@ -409,7 +406,7 @@ func main() {
 		log.Fatal("不支持的证据台应用模式")
 	}
 	if *nativePlayer && (appChannel != "test" || !nativePlayerAvailable) {
-		log.Fatal("原生播放器试验需要支持 AppKit 的 MyGo 试用版")
+		log.Fatal("原生播放器试验需要支持 AppKit 的试用版")
 	}
 	useNativePlayer := nativePlayerAvailable && (channel == "production" || *nativePlayer)
 
@@ -444,12 +441,60 @@ func main() {
 	}
 }
 
+func detectAppLocale() string {
+	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"} {
+		if val := strings.ToLower(strings.TrimSpace(os.Getenv(key))); val != "" {
+			if strings.HasPrefix(val, "en") {
+				return "en"
+			}
+			if strings.HasPrefix(val, "zh") {
+				return "zh-CN"
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "/usr/bin/defaults", "read", "-g", "AppleLanguages").Output()
+		if err == nil {
+			for _, line := range strings.Split(strings.ToLower(string(out)), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" || trimmed == "(" || trimmed == ")" {
+					continue
+				}
+				if strings.Contains(trimmed, "zh") {
+					return "zh-CN"
+				}
+				if strings.Contains(trimmed, "en") {
+					return "en"
+				}
+				break
+			}
+		}
+	}
+	return "zh-CN"
+}
+
+func localizedAppName(locale string, production bool) string {
+	if strings.HasPrefix(strings.ToLower(locale), "en") {
+		if production {
+			return "Dashcam Desk"
+		}
+		return "Dashcam Desk Preview"
+	}
+	if production {
+		return "证据台"
+	}
+	return "证据台试用版"
+}
+
 func showLaunchDialog(message string) {
-	mygo.App.SetName("证据台 MyGo")
+	appName := localizedAppName(detectAppLocale(), appChannel == "production")
+	mygo.App.SetName(appName)
 	mygo.App.WhenReady(func() {
 		go func() {
 			_, _ = mygo.Dialog.Message(mygo.MessageOptions{
-				Title: "证据台 MyGo", Type: mygo.MessageWarning, Message: message,
+				Title: appName, Type: mygo.MessageWarning, Message: message,
 			})
 			mygo.App.Quit()
 		}()

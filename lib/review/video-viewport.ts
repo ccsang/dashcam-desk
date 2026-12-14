@@ -99,3 +99,11 @@ export function clampReviewVideoPan(
     y: boundedY === 0 ? 0 : boundedY,
   };
 }
+
+/** Reset zoom/pan when switching cases; keep them across video segments within the same case. */
+export function shouldResetViewportTransform(
+  previousCaseId: string,
+  nextCaseId: string,
+): boolean {
+  return previousCaseId !== nextCaseId;
+}

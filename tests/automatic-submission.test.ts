@@ -2627,7 +2627,9 @@ void test('saved identity survives restart and never replaces a verified current
       new LocalSubmissionProfileStore(path),
     );
     assert.equal(restarted.auth().profileReady, true);
-    assert.equal(restarted.auth().ready, false);
+    assert.equal(restarted.auth().ready, true);
+    await restarted.checkSession();
+    assert.equal(lastToken, fresh);
     assert.equal((await restarted.checkLocalToken(fresh)).profileReady, true);
     await restarted.updateToken();
     assert.equal(restarted.auth().ready, true);
@@ -2635,6 +2637,9 @@ void test('saved identity survives restart and never replaces a verified current
     restarted.setSession({ ...session, token: stale });
     await restarted.checkSession();
     assert.equal(lastToken, manual);
+    restarted.pauseForTokenRefresh();
+    assert.equal(new LocalSubmissionProfileStore(path).loadSession(), null);
+    assert.notEqual(new LocalSubmissionProfileStore(path).load(), null);
     restarted.clearSession();
     assert.equal(new LocalSubmissionProfileStore(path).load(), null);
   } finally {

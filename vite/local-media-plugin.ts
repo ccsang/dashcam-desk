@@ -18,6 +18,12 @@ import { assertDesktopTestPath, DesktopTestAccessError, isDesktopTest } from '..
 import { cleanupExpiredExports, exportSourceDirectories, migrateExports, type TransferProgress } from '../lib/storage/export-settings.ts';
 import { archiveSourceDirectories, changeArchiveSettings, cleanupExpiredArchives } from '../lib/storage/archive-settings.ts';
 import { viewSubmissionToken } from '../lib/submission/token-view.ts';
+import {
+  defaultOfflineReporterSettings,
+  isPlainPhoneNumber,
+  parseOfflineReporterSettings,
+  type OfflineReporterSettings,
+} from '../lib/export/case-summary.ts';
 import {SubmissionQueue,localSubmissionAdapter} from '../lib/submission/queue.ts';
 import {sendScheduledSubmissionNotice} from '../lib/submission/desktop-notice.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -1128,7 +1134,7 @@ export function installRoutes(
     const pluginBusinessOperation = /^\/api\/local\/(imports\/probe|scan|location(?:\/.*)?|plate-region|recognize-plate-range|analyze-event|submission-queue(?:\/.*)?)$/u.test(path);
     if (plugins && method !== 'GET' && method !== 'HEAD' && pluginBusinessOperation &&
       (!options.webSession || !request.headers.cookie?.split(';').some(cookie => cookie.trim() === `mygo_web_session=${options.webSession}`))) {
-      sendJson(response, 403, {error: {code:'mygo_session_required', message:'请在当前 MyGo 桌面窗口操作。'}});
+      sendJson(response, 403, {error: {code:'mygo_session_required', message:'请在当前证据台桌面窗口操作。'}});
       return;
     }
     if (path === '/api/local/desktop/mygo-native-source') {
@@ -1379,8 +1385,15 @@ export function installRoutes(
                 profilesRoot:customCredentialProfilesRoot??null,
               };
             }
+            const check=await submissions.checkLocalToken(rec.token,rec.userInfo);
+            let saved=false;
+            if(body.autoSave===true&&check.status==='valid'&&(check.autoProfileReady||check.profileReady)){
+              await submissions.updateToken(undefined,{useDiscoveredProfile:true});
+              saved=true;
+            }
             return {
-              check:await submissions.checkLocalToken(rec.token,rec.userInfo),
+              check,
+              saved,
               sourcePath:rec.sourcePath??null,
               logs:rec.logs??[],
               profilesRoot:customCredentialProfilesRoot??null,
@@ -1575,16 +1588,15 @@ export function installRoutes(
     if (url.pathname === '/api/local/review-features' && (method === 'GET' || method === 'PUT')) {
       void (async () => {
         const key = 'review-features.v1';
-        const defaults = process.env.ACCIDANT_DESKTOP_CHANNEL === 'test' ? pilotReview : classicReview;
-        const change = method === 'PUT' ? recordBody(await readJsonBody(request)) as Record<string, unknown> : null;
-        const features = readReviewFeatures(JSON.parse(index.getPreference(key) ?? 'null'), defaults);
-        if (change) {
+        if (method === 'PUT') {
+          const change = recordBody(await readJsonBody(request)) as Record<string, unknown>;
           if (typeof change.feature !== 'string' || !Object.hasOwn(reviewFeatureLabels, change.feature) || typeof change.enabled !== 'boolean')
             throw new HttpError(400, 'invalid_feature', '研判设置无效。');
-          features[change.feature as ReviewFeature] = change.enabled;
+          const features = { ...pilotReview, [change.feature as ReviewFeature]: change.enabled };
           index.setPreference(key, JSON.stringify(features));
+          return features;
         }
-        return features;
+        return { ...pilotReview };
       })().then(data => sendJson(response, 200, data), error => errorResponse(response, error));
       return;
     }
@@ -1613,6 +1625,19 @@ export function installRoutes(
         }
         const entries=readViolationCatalog(index);
         return {entries, revision:revisionOf(entries), submitted:index.recentSubmittedBehaviors()};
+      })().then(value=>sendJson(response,200,value),error=>errorResponse(response,error));return;
+    }
+    if(url.pathname==='/api/local/settings/offline-reporter'&&(method==='GET'||method==='PUT')) {
+      void (async()=>{
+        if(method==='PUT') {
+          const settings=parseOfflineReporterSettings(recordBody(await readJsonBody(request)));
+          index.setPreference('offlineReporterSettings',JSON.stringify(settings));
+          return settings;
+        }
+        const saved=index.getPreference('offlineReporterSettings');
+        if(!saved) return defaultOfflineReporterSettings;
+        try { return parseOfflineReporterSettings(JSON.parse(saved)); }
+        catch { return defaultOfflineReporterSettings; }
       })().then(value=>sendJson(response,200,value),error=>errorResponse(response,error));return;
     }
     if(url.pathname==='/api/local/settings'&&(method==='GET'||method==='PUT')) {
@@ -1921,7 +1946,25 @@ export function installRoutes(
         const caseId = historyId(offlineReportMatch[1], 'case_id');
         const report = await readOfflineReport(index, caseId);
         if (!report) throw new HttpError(404, 'offline_report_missing', '未找到线下反馈案件。');
-        sendJson(response, 200, { ...report, reporter: submissions.reporterContact() });
+        const contact = submissions.reporterContact();
+        let saved: OfflineReporterSettings = defaultOfflineReporterSettings;
+        const rawPref = index.getPreference('offlineReporterSettings');
+        if (rawPref) {
+          try { saved = parseOfflineReporterSettings(JSON.parse(rawPref)); } catch { /* use defaults */ }
+        }
+        const rawPhone = saved.phone || (isPlainPhoneNumber(contact.phone) ? contact.phone : '');
+        sendJson(response, 200, {
+          ...report,
+          reporter: {
+            name: saved.name || contact.name,
+            phone: rawPhone,
+          },
+          savedChannel: {
+            region: saved.region,
+            channel: saved.channel,
+            customChannel: saved.customChannel,
+          },
+        });
       })().catch(error => errorResponse(response, error));
       return;
     }

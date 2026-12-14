@@ -3,11 +3,15 @@ import * as React from 'react';
 import { Plus, Pencil, Trash2, Search } from 'lucide-react';
 import type { ViolationCatalogController } from '../hooks/use-violation-catalog';
 import {
+  isBuiltinViolationId,
   violationLabel,
   type ViolationEntry,
 } from '../lib/review/violation-catalog';
 import { ViolationCodeLookup } from './violation-code-lookup';
-import { platformViolationTypes } from '../lib/submission/catalog';
+import {
+  platformViolationTypes,
+} from '../lib/submission/catalog';
+import { violationSearchAliases } from '../lib/ui/violation-options';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import {
@@ -86,6 +90,8 @@ export function ViolationCatalogManager({
   const [editing, setEditing] = React.useState<ViolationEntry | null>(null);
   const [error, setError] = React.useState('');
   const [query, setQuery] = React.useState('');
+  const [onlyConfigured, setOnlyConfigured] = React.useState(false);
+  const [limit, setLimit] = React.useState(80);
   const [saved, setSaved] = React.useState(false);
   const formId = React.useId();
   const current = catalog.entries.find((entry) =>
@@ -139,9 +145,23 @@ export function ViolationCatalogManager({
       setError(e instanceof Error ? e.message : '移除失败。');
     }
   };
-  const rows = catalog.entries.filter((entry) =>
-    violationLabel(entry).toLowerCase().includes(query.toLowerCase()),
+  const normalizedQuery = query.trim().toLowerCase();
+  const rows = React.useMemo(
+    () =>
+      catalog.entries.filter((entry) => {
+        if (onlyConfigured && entry.reportType === null && isBuiltinViolationId(entry.id)) {
+          return false;
+        }
+        if (!normalizedQuery) return true;
+        if (violationLabel(entry).toLowerCase().includes(normalizedQuery)) return true;
+        const aliases = entry.aliases ?? violationSearchAliases[entry.code];
+        return Boolean(
+          aliases?.some((alias) => alias.toLowerCase().includes(normalizedQuery)),
+        );
+      }),
+    [catalog.entries, onlyConfigured, normalizedQuery],
   );
+  const visibleRows = rows.slice(0, limit);
   return (
     <>
       <Button
@@ -153,6 +173,7 @@ export function ViolationCatalogManager({
           setError('');
           setSaved(false);
           setQuery('');
+          setLimit(80);
           if (compact) begin(current);
           else setEditing(null);
         }}
@@ -264,17 +285,31 @@ export function ViolationCatalogManager({
             </form>
           ) : (
             <>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-48 flex-1">
                   <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
                   <Input
                     aria-label="搜索违章设置"
                     className="pl-8"
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="搜索代码、行为"
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setLimit(80);
+                    }}
+                    placeholder="搜索代码、行为或俗称"
                   />
                 </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={onlyConfigured ? 'secondary' : 'outline'}
+                  onClick={() => {
+                    setOnlyConfigured((v) => !v);
+                    setLimit(80);
+                  }}
+                >
+                  {onlyConfigured ? '仅显示已配置类别/自定义' : '全部条目'}
+                </Button>
                 <Button
                   size="sm"
                   onClick={() => begin()}
@@ -285,7 +320,7 @@ export function ViolationCatalogManager({
                 </Button>
               </div>
               <div className="max-h-[48dvh] overflow-y-auto rounded-lg border border-border">
-                {rows.map((entry) => (
+                {visibleRows.map((entry) => (
                   <div
                     key={entry.id}
                     className="flex items-center gap-3 border-b border-border p-3 last:border-b-0"
@@ -323,6 +358,21 @@ export function ViolationCatalogManager({
                     </Button>
                   </div>
                 ))}
+                {rows.length > visibleRows.length ? (
+                  <div className="flex items-center justify-between border-t border-border px-3 py-2 text-xs text-muted-foreground">
+                    <span>
+                      已显示 {visibleRows.length} / {rows.length} 条
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setLimit((n) => n + 80)}
+                    >
+                      加载更多
+                    </Button>
+                  </div>
+                ) : null}
                 {!rows.length ? (
                   <p className="p-4 text-sm text-muted-foreground">
                     没有匹配的违章

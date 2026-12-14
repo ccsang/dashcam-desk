@@ -26,14 +26,12 @@ export function SubmissionEvidence({
   exportId,
   onSaved,
   workspacePaste = true,
-  offlineFeedback = false,
   showArchive = true,
 }: {
   eventId: string;
   exportId: string;
   onSaved?: () => void;
   workspacePaste?: boolean;
-  offlineFeedback?: boolean;
   showArchive?: boolean;
 }) {
   const [reload, setReload] = React.useState(0);
@@ -54,7 +52,7 @@ export function SubmissionEvidence({
   const [preview, setPreview] = React.useState<string | null>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const panel = React.useRef<HTMLElement>(null);
-  const usageFeature = offlineFeedback ? 'offline' : 'receipt';
+  const usageFeature = 'receipt' as const;
   const endpoint = `/api/local/history/${encodeURIComponent(eventId)}/export/${encodeURIComponent(exportId)}/attachments`;
   React.useEffect(() => {
     const controller = new AbortController();
@@ -186,7 +184,7 @@ export function SubmissionEvidence({
     /* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Paste and drop bubble from the explicit upload controls. */
     <section
       ref={panel}
-      aria-label={offlineFeedback ? '线下沟通记录' : '提交凭证'}
+      aria-label="提交凭证"
       className="relative space-y-3"
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => {
@@ -194,7 +192,7 @@ export function SubmissionEvidence({
         void add(Array.from(event.dataTransfer.files));
       }}
     >
-      <h3 className="font-semibold">{offlineFeedback ? '线下沟通记录' : '提交凭证'}</h3>
+      <h3 className="font-semibold">提交凭证</h3>
       <div className="flex flex-wrap gap-2">
         {images.map((item) => (
           <Button
@@ -273,12 +271,12 @@ export function SubmissionEvidence({
         />
       </div>
       <p className="text-xs text-muted-foreground">
-        {offlineFeedback ? '线下反馈 · 可粘贴沟通截图或接收凭证' : '线上提交 · 凭证截图，不代表平台处理结果'}
+        线上提交 · 凭证截图，不代表平台处理结果
       </p>
       {pending.length ? (
         <>
           <Textarea
-            aria-label={offlineFeedback ? '线下沟通备注' : '提交凭证备注'}
+            aria-label="提交凭证备注"
             placeholder="备注（选填）"
             value={note}
             onChange={(event) => setNote(event.target.value)}

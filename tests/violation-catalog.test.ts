@@ -14,6 +14,10 @@ import {
   violationCatalogKey,
   serializeViolationCatalog,
 } from '../lib/review/violation-catalog.ts';
+import {
+  violationCodeDatasets,
+  violationReferenceDetails,
+} from '../lib/ui/violation-options.ts';
 
 void test('order behavior choices by recently submitted cases and the behavior of the submitted version', () => {
   const folder = mkdtempSync(join(tmpdir(), 'submitted-behavior-order-'));
@@ -83,16 +87,25 @@ void test('order behavior choices by recently submitted cases and the behavior o
   }
 });
 
-void test('new builtins merge into older saved catalogs without restoring removed entries or replacing custom mappings', () => {
+void test('full imported xingchequzheng catalog loads cleanly and schemaVersion 2 preserves overrides, deletions, and v1 migrations', () => {
   const defaults = defaultViolationCatalog();
-  const old = defaults.filter(
-    (entry) =>
-      entry.id !== 'builtin-23' &&
-      entry.code !== '49020' &&
-      entry.code !== '1117',
+  assert.equal(defaults.length, 1050);
+  assert.equal(new Set(defaults.map((entry) => entry.id)).size, 1050);
+  assert.equal(violationCodeDatasets.gx.length, 588);
+  assert.ok(violationReferenceDetails['81001']?.basis.includes('深圳'));
+
+  let saved = serializeViolationCatalog(
+    defaults
+      .filter((entry) => entry.code !== '89370')
+      .map((entry) =>
+        entry.code === '81001' ? { ...entry, reportType: null } : entry,
+      ),
   );
-  old[0] = { ...old[0], name: '人工修订名称', reportType: 99 };
-  let saved = JSON.stringify(old);
+  const parsedV2 = JSON.parse(saved);
+  assert.equal(parsedV2.schemaVersion, 2);
+  assert.deepEqual(parsedV2.deletedIds, ['gd-89370']);
+  assert.equal(parsedV2.overrides.length, 1);
+
   const store = {
     getPreference: () => saved,
     setPreference: (_key: string, value: string) => {
@@ -100,40 +113,26 @@ void test('new builtins merge into older saved catalogs without restoring remove
     },
   };
   const updated = readViolationCatalog(store);
-  assert.equal(updated.filter((entry) => entry.code === '89370').length, 1);
-  assert.equal(
-    updated.some((entry) => entry.code === '49020'),
-    false,
-  );
-  assert.equal(
-    updated.some((entry) => entry.code === '1117'),
-    false,
-  );
-  assert.deepEqual(updated[0], old[0]);
-  assert.equal(JSON.parse(saved).schemaVersion, 1);
-  const removed = updated.filter((entry) => entry.code !== '89370');
-  saved = serializeViolationCatalog(removed);
-  assert.equal(
-    readViolationCatalog(store).some((entry) => entry.code === '89370'),
-    false,
-  );
-  // A user may already have added the code with their own label and category.
-  saved = JSON.stringify([
-    ...old,
-    { id: 'manual-parking', code: '89370', name: '自定义停车', reportType: 99 },
-  ]);
-  const existing = readViolationCatalog(store);
-  assert.deepEqual(
-    existing.filter((entry) => entry.code === '89370'),
-    [
-      {
-        id: 'manual-parking',
-        code: '89370',
-        name: '自定义停车',
-        reportType: 99,
-      },
+  assert.equal(updated.some((entry) => entry.code === '89370'), false);
+  assert.equal(updated.find((entry) => entry.code === '81001')?.reportType, null);
+
+  // Legacy v1 catalog migration preserves custom entries and manual reportType overrides onto full catalog.
+  saved = JSON.stringify({
+    schemaVersion: 1,
+    knownBuiltinIds: ['builtin-0', 'builtin-14'],
+    entries: [
+      { id: 'builtin-14', code: '1117', name: '压实线', reportType: null },
+      { id: 'manual-parking', code: 'CUSTOM99', name: '自定义违法', reportType: 99 },
     ],
+  });
+  const migrated = readViolationCatalog(store);
+  assert.equal(migrated.length, 1051);
+  assert.equal(migrated.find((entry) => entry.code === '1117')?.reportType, null);
+  assert.equal(
+    migrated.find((entry) => entry.id === 'manual-parking')?.reportType,
+    99,
   );
+  assert.equal(JSON.parse(saved).schemaVersion, 2);
 });
 
 void test('custom violation mappings survive restart, are exact and never guess other', () => {
