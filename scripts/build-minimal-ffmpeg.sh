@@ -62,7 +62,9 @@ X264_FLAGS=(
   --disable-lavf
 )
 if [ "$TARGET_OS" = "windows" ]; then
-  X264_FLAGS+=(--extra-cflags="-O2" --extra-ldflags="-static")
+  X264_FLAGS+=(--enable-win32thread --extra-cflags="-O2" --extra-ldflags="-static")
+else
+  X264_FLAGS+=(--extra-cflags="-arch $ARCH_RAW -mmacosx-version-min=13.0" --extra-ldflags="-arch $ARCH_RAW -mmacosx-version-min=13.0")
 fi
 ./configure "${X264_FLAGS[@]}"
 make -j"$JOBS"
@@ -72,7 +74,10 @@ popd >/dev/null
 # 2. Build static libx265 (8-bit, no CLI, no shared libs)
 echo "==> Cloning & building static libx265 ($X265_REF)"
 git clone --depth 1 --branch "$X265_REF" https://bitbucket.org/multicoreware/x265_git.git "$WORK_DIR/src/x265"
-sed -i.bak -E 's/(cmake_policy\(SET CMP[0-9]+[[:space:]]+)OLD\)/\1NEW)/g' "$WORK_DIR/src/x265/source/CMakeLists.txt"
+sed -i.bak -E \
+  -e 's/(cmake_policy\(SET CMP[0-9]+[[:space:]]+)OLD\)/\1NEW)/g' \
+  -e 's/STREQUAL[[:space:]]+"Clang"/MATCHES "Clang"/g' \
+  "$WORK_DIR/src/x265/source/CMakeLists.txt"
 mkdir -p "$WORK_DIR/src/x265/build-static"
 pushd "$WORK_DIR/src/x265/build-static" >/dev/null
 X265_CMAKE_ARGS=(
@@ -83,10 +88,14 @@ X265_CMAKE_ARGS=(
   -DENABLE_SHARED=OFF
   -DENABLE_CLI=OFF
   -DENABLE_LIBNUMA=OFF
+  -DENABLE_ASSEMBLY=ON
   -DSTATIC_LINK_CRT=ON
 )
 if [ "$TARGET_OS" = "darwin" ]; then
-  X265_CMAKE_ARGS+=(-DCMAKE_OSX_ARCHITECTURES="$ARCH_RAW")
+  X265_CMAKE_ARGS+=(
+    -DCMAKE_OSX_ARCHITECTURES="$ARCH_RAW"
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+  )
 fi
 cmake ../source "${X265_CMAKE_ARGS[@]}"
 cmake --build . -j"$JOBS"
@@ -95,6 +104,9 @@ popd >/dev/null
 
 # Ensure pkg-config static linking works cleanly on macOS / MSYS2 even if x265.pc omits C++ runtime flags.
 if [ -f "$PREFIX/lib/pkgconfig/x265.pc" ]; then
+  if [ "$TARGET_OS" = "windows" ]; then
+    sed -i.bak -E 's/[[:space:]]*-lpthread//g' "$PREFIX/lib/pkgconfig/x265.pc"
+  fi
   cat "$PREFIX/lib/pkgconfig/x265.pc"
 fi
 
@@ -153,7 +165,15 @@ else
   )
 fi
 
-./configure "${FFMPEG_FLAGS[@]}"
+echo "==> pkg-config check:"
+command -v pkg-config || true
+pkg-config --static --cflags --libs x264 x265 || true
+
+if ! ./configure "${FFMPEG_FLAGS[@]}"; then
+  echo "==> FFmpeg configure failed, tailing ffbuild/config.log:" >&2
+  tail -n 60 ffbuild/config.log >&2 || true
+  exit 1
+fi
 make -j"$JOBS"
 
 if [ "$TARGET_OS" = "darwin" ]; then

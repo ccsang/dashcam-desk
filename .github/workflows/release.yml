@@ -386,6 +386,10 @@ jobs:
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-zlib
+            git
+            curl
+            tar
+            xz
             make
             diffutils
 
