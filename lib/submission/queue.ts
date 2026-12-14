@@ -11,7 +11,7 @@ import {
   resolvePlatformViolation,
   isPlatformViolationType,
   isPlatformVehicleType,
-  isHongKongPlate,
+  requiredPlatformVehicleType,
   platformPlateNumber,
   plateFormatHint,
   type PlatformViolationType,
@@ -817,13 +817,16 @@ export class SubmissionQueue {
         throw Error(
           `${snapshot.draft.fields.plate}：号牌格式无法可靠预选车型，请选择已核实的平台车型。`,
         );
+      const requiredCarType = requiredPlatformVehicleType(
+        snapshot.draft.fields.plate,
+      );
       if (
         action === 'submit' &&
-        isHongKongPlate(snapshot.draft.fields.plate) &&
-        selectedCarType !== '04'
+        requiredCarType &&
+        selectedCarType !== requiredCarType.value
       )
         throw Error(
-          `${snapshot.draft.fields.plate}：香港号牌必须选择香港号牌车型。`,
+          `${snapshot.draft.fields.plate}：${requiredCarType.label}必须选择对应平台车型（${requiredCarType.value}）。`,
         );
       const mapped = this.resolveType(snapshot.draft);
       const mappedType = mapped.type;

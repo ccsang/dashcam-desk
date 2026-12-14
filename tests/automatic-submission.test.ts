@@ -1880,55 +1880,64 @@ void test('confirmed platform enums preserve exact categories and never guess ot
   const {
     resolvePlatformViolation,
     platformStatusLabels,
+    platformRemoteVehicleTypeLabels,
+    platformRemoteViolationTypeLabels,
     suggestPlatformVehicleType,
     plateFormatHint,
+    requiredPlatformVehicleType,
     isPlatformVehicleType,
     isBareHongKongPlate,
   } = await import('../lib/submission/catalog.ts');
   assert.equal(platformStatusLabels[0], '受理中');
   assert.equal(platformStatusLabels[3], '审核通过');
   assert.equal(platformStatusLabels[4], '审核未通过');
+  assert.equal(platformRemoteVehicleTypeLabels['08'], '警车');
+  assert.equal(platformRemoteVehicleTypeLabels['09'], '挂车');
+  assert.equal(platformRemoteViolationTypeLabels[1], '违停');
+  assert.equal(platformRemoteViolationTypeLabels[6], '客运大巴超员');
+  assert.equal(platformRemoteViolationTypeLabels[7], '客运大巴超速');
   for (const [code, expected] of [
     ['86371', 3],
     ['81030', 5],
     ['1117', 4],
     ['81001', 8],
+    ['1355', 9],
+    ['4312', 9],
+    ['6023', 9],
     ['8001C或8001D', 9],
     ['8003C或8003D', 99],
     ['8003C', 99],
     ['8003D', 99],
   ] as const)
     assert.equal(resolvePlatformViolation(code, ''), expected);
+  assert.equal(resolvePlatformViolation('80314', ''), 2);
+  assert.equal(resolvePlatformViolation('80314', '占用非机动车道或公交车道行驶'), undefined);
   assert.equal(resolvePlatformViolation('', '其他'), 99);
   for (const name of ['占用公交车道', '占公交车道', '占用公交车道行驶'])
     assert.equal(resolvePlatformViolation('', name), 2);
-  // The local code covers both bicycle and bus lanes; do not infer which one.
-  assert.equal(
-    resolvePlatformViolation('80314', '占用非机动车道或公交车道行驶'),
-    undefined,
-  );
   assert.equal(resolvePlatformViolation('', '占用非机动车道行驶'), undefined);
   assert.equal(resolvePlatformViolation('未知代码', '其他'), undefined);
   assert.equal(resolvePlatformViolation('__proto__', '其他'), undefined);
   assert.equal(resolvePlatformViolation('', '其他未核对行为'), undefined);
+  for (const code of ['01', '02', '03', '04', '05', '06'])
+    assert.equal(isPlatformVehicleType(code), true);
+  assert.equal(isPlatformVehicleType('08'), false);
   assert.equal(suggestPlatformVehicleType('京A·00001'), '01');
   assert.equal(suggestPlatformVehicleType('京A·D12345'), '05');
   assert.equal(suggestPlatformVehicleType('沪A-D54321'), '05');
-  assert.equal(isPlatformVehicleType('04'), true);
   assert.equal(suggestPlatformVehicleType('粤Z·0001港'), '04');
+  assert.equal(suggestPlatformVehicleType('粤Z·0001澳'), '04');
   assert.equal(suggestPlatformVehicleType('AB2359'), '04');
   assert.equal(suggestPlatformVehicleType('AB 2359'), '04');
   assert.equal(isBareHongKongPlate('AB2359'), true);
   assert.equal(suggestPlatformVehicleType('京A·AB235'), '01');
   assert.equal(suggestPlatformVehicleType('AB235'), undefined);
-  assert.equal(suggestPlatformVehicleType('京A·12345D'), undefined);
-  assert.equal(plateFormatHint('京A·12345D'), '大型新能源车号牌');
-  assert.equal(plateFormatHint('粤Z·0001港'), undefined);
-  assert.equal(plateFormatHint('粤Z·0001澳'), '澳门号牌');
-  assert.equal(plateFormatHint('京A·1234警'), '警车号牌');
-  assert.equal(plateFormatHint('京A·1234挂'), '挂车号牌');
-  for (const plate of ['粤Z·0001澳', '京A·1234警', '京A·1234挂'])
-    assert.equal(suggestPlatformVehicleType(plate), undefined);
+  assert.equal(suggestPlatformVehicleType('京A·12345D'), '06');
+  assert.equal(suggestPlatformVehicleType('京A·1234警'), '01');
+  assert.equal(suggestPlatformVehicleType('京A·1234挂'), '02');
+  assert.equal(requiredPlatformVehicleType('京A·12345D')?.value, '06');
+  assert.equal(requiredPlatformVehicleType('粤Z·0001澳')?.value, '04');
+  assert.equal(plateFormatHint('京A·12345D'), undefined);
   assert.equal(suggestPlatformVehicleType('京A·123456'), undefined);
   const { store } = memory();
   const queue = new SubmissionQueue(store, adapter(), success);
@@ -1944,8 +1953,9 @@ void test('confirmed platform enums preserve exact categories and never guess ot
   );
   assert.ok(queue.list().every((j) => j.vehicleConfirmed));
 });
-void test('special plate cannot be forced into a verified but wrong platform vehicle type', () => {
+void test('special plate enforces required verified vehicle type', () => {
   const { store } = memory();
+  let plate = '粤B·12345D';
   const queue = new SubmissionQueue(
     store,
     {
@@ -1953,7 +1963,7 @@ void test('special plate cannot be forced into a verified but wrong platform veh
       snapshot: () => ({
         draft: {
           ...structuredClone(draft),
-          fields: { ...draft.fields, plate: '粤B·12345D' },
+          fields: { ...draft.fields, plate },
         },
         exportId: 'export',
       }),
@@ -1961,12 +1971,21 @@ void test('special plate cannot be forced into a verified but wrong platform veh
     success,
   );
   assert.throws(
-    () => queue.enqueue(['one'], 'submit', '01'),
-    /大型新能源车号牌.*尚未核实/,
+    () => queue.enqueue(['large-nev'], 'submit', '01'),
+    /大型新能源车必须选择对应平台车型（06）/,
   );
-  assert.equal(queue.list().length, 0);
+  const [largeNevJob] = queue.enqueue(['large-nev'], 'submit', '06');
+  assert.equal(largeNevJob.carType, '06');
+  assert.equal(queue.list().length, 1);
+  plate = '京A·1234挂';
+  assert.throws(
+    () => queue.enqueue(['trailer'], 'submit', '01'),
+    /黄牌（挂车）必须选择对应平台车型（02）/,
+  );
+  const [trailerJob] = queue.enqueue(['trailer'], 'submit', '02');
+  assert.equal(trailerJob.carType, '02');
 });
-void test('Hong Kong plate requires car_type 04 while Macau remains unverified', () => {
+void test('Hong Kong and Macau plates enforce car_type 04', () => {
   const { store } = memory();
   let plate = '粤Z·1234港';
   const queue = new SubmissionQueue(
@@ -1985,7 +2004,7 @@ void test('Hong Kong plate requires car_type 04 while Macau remains unverified',
   );
   assert.throws(
     () => queue.enqueue(['hk'], 'submit', '01'),
-    /香港号牌必须选择香港号牌车型/,
+    /港澳号牌必须选择对应平台车型（04）/,
   );
   const [job] = queue.enqueue(['hk'], 'submit', '04');
   assert.equal(job.carType, '04');
@@ -2002,13 +2021,15 @@ void test('Hong Kong plate requires car_type 04 while Macau remains unverified',
   assert.equal(body.car_type, '04');
   plate = '粤Z·1234澳';
   assert.throws(
-    () => queue.enqueue(['macau'], 'submit', '04'),
-    /澳门号牌.*尚未核实/,
+    () => queue.enqueue(['macau'], 'submit', '01'),
+    /港澳号牌必须选择对应平台车型（04）/,
   );
+  const [macauJob] = queue.enqueue(['macau'], 'submit', '04');
+  assert.equal(macauJob.carType, '04');
   plate = 'AB 2359';
   assert.throws(
     () => queue.enqueue(['bare-hk'], 'submit', '01'),
-    /香港号牌必须选择香港号牌车型/,
+    /港澳号牌必须选择对应平台车型（04）/,
   );
   const [bareJob] = queue.enqueue(['bare-hk'], 'submit', '04');
   assert.equal(bareJob.carType, '04');

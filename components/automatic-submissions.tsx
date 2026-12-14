@@ -41,7 +41,7 @@ import {
   unverifiedPlatformVehicleTypes,
   platformViolationTypes,
   isPlatformViolationType,
-  isHongKongPlate,
+  requiredPlatformVehicleType,
   isBareHongKongPlate,
   plateFormatHint,
   suggestPlatformVehicleType,
@@ -462,8 +462,7 @@ export function SubmissionProvider({
           {intent?.action === 'submit' ? (
             <div className="grid gap-3">
               <p className="text-xs text-muted-foreground">
-                两字母加四位数字（如 VF
-                2359）预选香港号牌，请核对原图；带省份简称的大陆号牌按另一格式处理。普通号牌的蓝、黄、黑底色仍需人工核对。
+                两字母加四位数字（如 VF 2359）或粤Z港澳牌预选港澳号牌（04），8 位大型新能源预选 06，警车按蓝牌（01）、挂车按黄牌（02）；普通号牌蓝/黄/黑底色仍请核对原图。
               </p>
               {preview.length > 1 ? (
                 <Select
@@ -487,17 +486,28 @@ export function SubmissionProvider({
                         {item.label}
                       </SelectItem>
                     ))}
-                    <SelectSeparator />
-                    {unverifiedPlatformVehicleTypes.map((label) => (
-                      <SelectItem key={label} value={label} disabled>
-                        {label} · 待核实编码
-                      </SelectItem>
-                    ))}
+                    {unverifiedPlatformVehicleTypes.length > 0 ? (
+                      <>
+                        <SelectSeparator />
+                        {unverifiedPlatformVehicleTypes.map((label) => (
+                          <SelectItem key={label} value={label} disabled>
+                            {label} · 待核实编码
+                          </SelectItem>
+                        ))}
+                      </>
+                    ) : null}
                   </SelectContent>
                 </Select>
               ) : null}
               <div className="max-h-72 overflow-y-auto divide-y rounded-md border">
-                {preview.map((row) => (
+                {preview.map((row) => {
+                  const requiredVehicle = requiredPlatformVehicleType(row.plate);
+                  const vehicleMismatch = Boolean(
+                    requiredVehicle &&
+                      vehicleTypes[row.caseId] &&
+                      vehicleTypes[row.caseId] !== requiredVehicle.value,
+                  );
+                  return (
                   <div
                     key={row.caseId}
                     className="grid grid-cols-[minmax(0,1fr)_10rem] items-center gap-3 p-3"
@@ -512,6 +522,11 @@ export function SubmissionProvider({
                       {isBareHongKongPlate(row.plate) ? (
                         <p className="text-xs text-amber-700">
                           疑似香港号牌：请核对完整号码；若拍到车尾，核对黑字黄底
+                        </p>
+                      ) : null}
+                      {vehicleMismatch && requiredVehicle ? (
+                        <p className="text-xs text-amber-700">
+                          {requiredVehicle.label}需选择对应平台车型（{requiredVehicle.value}）
                         </p>
                       ) : null}
                       {plateFormatHint(row.plate) ? (
@@ -550,12 +565,16 @@ export function SubmissionProvider({
                             {item.label}
                           </SelectItem>
                         ))}
-                        <SelectSeparator />
-                        {unverifiedPlatformVehicleTypes.map((label) => (
-                          <SelectItem key={label} value={label} disabled>
-                            {label} · 待核实编码
-                          </SelectItem>
-                        ))}
+                        {unverifiedPlatformVehicleTypes.length > 0 ? (
+                          <>
+                            <SelectSeparator />
+                            {unverifiedPlatformVehicleTypes.map((label) => (
+                              <SelectItem key={label} value={label} disabled>
+                                {label} · 待核实编码
+                              </SelectItem>
+                            ))}
+                          </>
+                        ) : null}
                       </SelectContent>
                     </Select>
                     <Select
@@ -622,7 +641,8 @@ export function SubmissionProvider({
                       </div>
                     ) : null}
                   </div>
-                ))}
+                  );
+                })}
                 {busy && !preview.length ? (
                   <TaskFeedback className="p-3" label="读取所选案件" />
                 ) : null}
@@ -661,13 +681,17 @@ export function SubmissionProvider({
                 (intent?.action === 'submit' &&
                   (!preview.length ||
                     !preview.every(
-                      (row) =>
-                        !plateFormatHint(row.plate) &&
-                        isPlatformVehicleType(vehicleTypes[row.caseId]) &&
-                        (!isHongKongPlate(row.plate) ||
-                          vehicleTypes[row.caseId] === '04') &&
-                        (row.type !== undefined ||
-                          isPlatformViolationType(categoryOverrides[row.caseId])),
+                      (row) => {
+                        const requiredVehicle = requiredPlatformVehicleType(row.plate);
+                        return (
+                          !plateFormatHint(row.plate) &&
+                          isPlatformVehicleType(vehicleTypes[row.caseId]) &&
+                          (!requiredVehicle ||
+                            vehicleTypes[row.caseId] === requiredVehicle.value) &&
+                          (row.type !== undefined ||
+                            isPlatformViolationType(categoryOverrides[row.caseId]))
+                        );
+                      },
                     )))
               }
             >
