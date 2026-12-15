@@ -71,7 +71,7 @@ export function BehaviorChoice({
   const basis = violationReferenceDetails[code];
   const penaltySummary = basis ? formatPenaltySummary(basis) : '';
   return (
-    <div className="space-y-3 pt-1">
+    <div className="min-w-0 space-y-3 pt-1">
       <label className="block text-sm font-medium" htmlFor="case-violationType">
         举报行为
       </label>
@@ -97,7 +97,7 @@ export function BehaviorChoice({
         }}
       />
       {compact && common.length > 0 && (
-        <fieldset className="flex flex-wrap gap-1.5 pt-0.5">
+        <fieldset className="flex min-w-0 max-w-full flex-wrap gap-1.5 pt-0.5">
           <legend className="sr-only">常用举报行为</legend>
           {common.map(({ entry }) => (
             <Button
@@ -105,6 +105,8 @@ export function BehaviorChoice({
               size="sm"
               variant="outline"
               key={entry.id}
+              title={entry.name}
+              className="h-auto max-w-full shrink whitespace-normal break-words py-1 text-left leading-snug"
               onClick={() => onSelect(entry, 'popular')}
             >
               {entry.name}

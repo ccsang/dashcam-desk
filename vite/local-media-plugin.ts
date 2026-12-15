@@ -2,6 +2,7 @@ import { GeoRouter } from '../lib/plugins/geo-router.ts';
 import { PlateRecognitionCoordinator } from '../lib/plugins/plate-coordinator.ts';
 import { amapPluginId, amapSecretSlot } from '../lib/plugins/legacy-geo.ts';
 import type { SourceDevice, PluginRef, DesktopExtensionPoint, LocalTokenReadResult, EventAnchorDetector } from '../lib/plugins/contracts.ts';
+import { verifyLocalTokenCandidates } from '../lib/submission/local-token-candidates.ts';
 import { photoAnchorId, photoAnchorDetector } from '../plugins/builtin/anchor-photo/index.ts';
 import { ONBOARDING_PREFERENCE_KEY, readOnboardingSettings } from '../lib/onboarding/settings.ts';
 import { commonDirectoryForFiles, quickProbeMediaStats, readOnboardingState, saveOnboardingState, selectAnchorProvider } from '../lib/onboarding/probe.ts';
@@ -1102,12 +1103,18 @@ export function installRoutes(
   const refreshSubmissionToken = async (profilesRootOverride?: string): Promise<{code:string;message:string} | null> => {
     try {
       const rec = await readLocalTransportRecord(profilesRootOverride);
-      if (rec.status !== 'found' || !rec.token) {
+      if (rec.status !== 'found' || (!rec.token && !rec.candidates?.length)) {
         submissions.discardLocalToken();
         return { code: 'submission_error', message: rec.message || (rec.status === 'deleted' ? '本机登录态已被清除，请重新登录后读取。' : '尚未检测到本机登录态。') };
       }
-      const check = await submissions.checkLocalToken(rec.token, rec.userInfo);
-      return check.status === 'valid' ? null : { code: 'session_invalid', message: check.message };
+      const verified = await verifyLocalTokenCandidates(rec, (token, userInfo) =>
+        submissions.checkLocalToken(token, userInfo),
+      );
+      if (!verified) {
+        submissions.discardLocalToken();
+        return { code: 'submission_error', message: rec.message || '尚未检测到本机登录态。' };
+      }
+      return verified.check.status === 'valid' ? null : { code: 'session_invalid', message: verified.check.message };
     } catch (error) {
       submissions.discardLocalToken();
       return {
@@ -1412,9 +1419,15 @@ export function installRoutes(
         }
         if(path==='/api/local/submission-queue/session/local-check'){
           const requestedRoot=typeof body.profilesRoot==='string'&&body.profilesRoot.trim()?body.profilesRoot.trim():undefined;
+          if(body.resetProfilesRoot===true&&!requestedRoot){
+            customCredentialProfilesRoot=undefined;
+          }
           try {
             const rec=await readLocalTransportRecord(requestedRoot);
-            if(rec.status!=='found'||!rec.token){
+            const verified=rec.status==='found'
+              ? await verifyLocalTokenCandidates(rec,(token,userInfo)=>submissions.checkLocalToken(token,userInfo))
+              : null;
+            if(rec.status!=='found'||!verified){
               submissions.discardLocalToken();
               const auth=submissions.auth();
               return {
@@ -1431,7 +1444,7 @@ export function installRoutes(
                 profilesRoot:customCredentialProfilesRoot??null,
               };
             }
-            const check=await submissions.checkLocalToken(rec.token,rec.userInfo);
+            const { check, matchedCandidate } = verified;
             let saved=false;
             if(body.autoSave===true&&check.status==='valid'&&(check.autoProfileReady||check.profileReady)){
               await submissions.updateToken(undefined,{useDiscoveredProfile:true});
@@ -1440,7 +1453,7 @@ export function installRoutes(
             return {
               check,
               saved,
-              sourcePath:rec.sourcePath??null,
+              sourcePath:matchedCandidate.sourcePath??rec.sourcePath??null,
               logs:rec.logs??[],
               profilesRoot:customCredentialProfilesRoot??null,
             };

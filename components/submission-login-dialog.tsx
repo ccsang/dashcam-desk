@@ -67,6 +67,7 @@ export function SubmissionLoginDialog({
   const [profileOverride, setHasProfile] = React.useState<boolean | null>(null);
   const hasProfile = profileOverride ?? profileReady;
   const [customProfilesRoot, setCustomProfilesRoot] = React.useState<string | null>(null);
+  const [readLogs, setReadLogs] = React.useState<string[]>([]);
   const [copiedPathIndex, setCopiedPathIndex] = React.useState<number | null>(null);
   const [operation, setOperation] = React.useState('');
   const [startedAt, setStartedAt] = React.useState(0);
@@ -127,24 +128,31 @@ export function SubmissionLoginDialog({
   );
 
   const readLocal = React.useCallback(
-    (overrideRoot?: string) =>
+    (overrideRoot?: string, readOptions?: { resetRoot?: boolean }) =>
       run('local-check', async (signal) => {
         logUsage('feature_used', 'desktop', { source: 'tasks', action: 'login' });
         setCheck(null);
-        const rootArg = overrideRoot ?? customProfilesRoot ?? undefined;
+        setReadLogs([]);
+        const resetRoot = Boolean(readOptions?.resetRoot);
+        const rootArg = resetRoot ? undefined : (overrideRoot ?? customProfilesRoot ?? undefined);
         const data = await api(
           '/session/local-check',
-          { autoSave: true, ...(rootArg ? { profilesRoot: rootArg } : {}) },
+          {
+            autoSave: true,
+            ...(resetRoot ? { resetProfilesRoot: true } : {}),
+            ...(rootArg ? { profilesRoot: rootArg } : {}),
+          },
           'POST',
           signal,
         );
         if (signal.aborted) return;
         const nextCheck = data.check ?? null;
         setCheck(nextCheck);
+        setReadLogs(Array.isArray(data.logs) ? data.logs : []);
         if (data.check?.profileReady !== undefined) {
           setHasProfile(Boolean(data.check.profileReady));
         }
-        if (data.profilesRoot) setCustomProfilesRoot(data.profilesRoot);
+        setCustomProfilesRoot(data.profilesRoot ?? null);
         if (data.saved) {
           await onUpdated();
           onOpenChange(false);
@@ -235,7 +243,7 @@ export function SubmissionLoginDialog({
         if (!busy) onOpenChange(value);
       }}
     >
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[85vh] overflow-x-hidden overflow-y-auto sm:max-w-md">
         <DialogTitle>
           {transportOnboarding?.displayName
             ? `${transportOnboarding.displayName}登录`
@@ -275,7 +283,7 @@ export function SubmissionLoginDialog({
             type="button"
             disabled={busy}
             onClick={() => void readLocal()}
-            className="flex-1"
+            className="min-w-0 flex-1"
           >
             <RefreshCw className={operation === 'local-check' ? 'animate-spin' : undefined} />
             {waiting ? '从微信读取并继续' : '从本机微信读取'}
@@ -293,6 +301,23 @@ export function SubmissionLoginDialog({
           ) : null}
         </div>
 
+        {customProfilesRoot ? (
+          <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="min-w-0 truncate" title={customProfilesRoot}>
+              当前目录：{customProfilesRoot}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              onClick={() => void readLocal(undefined, { resetRoot: true })}
+            >
+              恢复默认
+            </Button>
+          </div>
+        ) : null}
+
         {operation ? (
           <TaskFeedback
             label={
@@ -305,11 +330,27 @@ export function SubmissionLoginDialog({
             startedAt={startedAt}
           />
         ) : check && check.status !== 'valid' ? (
-          <TaskFeedback
-            state="error"
-            label={check.status === 'expired' ? '登录态已失效' : '未读取到有效登录态'}
-            detail={check.message}
-          />
+          <div className="min-w-0 space-y-2">
+            <TaskFeedback
+              state="error"
+              label={check.status === 'expired' ? '登录态已失效' : '未读取到有效登录态'}
+              detail={check.message}
+            />
+            {readLogs.length > 0 ? (
+              <details className="min-w-0 max-w-full overflow-hidden rounded-md border px-3 py-2 text-xs text-muted-foreground">
+                <summary className="cursor-pointer font-medium text-foreground">
+                  查看扫描诊断摘要（已脱敏）
+                </summary>
+                <ul className="mt-2 space-y-1 font-mono text-[11px] leading-relaxed">
+                  {readLogs.map((line, idx) => (
+                    <li key={idx} className="break-all">
+                      {line}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </div>
         ) : null}
 
         {needsManualProfileAfterLocalToken ? (
@@ -348,22 +389,22 @@ export function SubmissionLoginDialog({
           onRetry={() => void readLocal()}
         />
 
-        <details className="rounded-md border px-3 py-2 text-xs text-muted-foreground">
+        <details className="min-w-0 max-w-full overflow-hidden rounded-md border px-3 py-2 text-xs text-muted-foreground">
           <summary className="cursor-pointer font-medium text-foreground">
             未读到？查看操作步骤与微信目录
           </summary>
-          <div className="mt-2.5 space-y-2.5">
+          <div className="mt-2.5 min-w-0 space-y-2.5">
             <ol className="list-decimal space-y-1 pl-4 leading-relaxed">
               {prereqSteps.map((item, idx) => (
-                <li key={idx}>
+                <li key={idx} className="break-words">
                   <span className="font-medium text-foreground">{item.title}：</span>
                   {item.detail}
                 </li>
               ))}
             </ol>
             {pathHints.map((hint, idx) => (
-              <div key={idx} className="flex items-center gap-1.5">
-                <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1 font-mono text-[11px]">
+              <div key={idx} className="flex min-w-0 items-start gap-1.5">
+                <code className="min-w-0 flex-1 break-all whitespace-normal rounded bg-muted px-2 py-1 font-mono text-[11px] leading-relaxed">
                   {hint.path}
                 </code>
                 <Button
@@ -381,7 +422,7 @@ export function SubmissionLoginDialog({
           </div>
         </details>
 
-        <details className="rounded-md border px-3 py-2 text-xs text-muted-foreground">
+        <details className="min-w-0 max-w-full overflow-hidden rounded-md border px-3 py-2 text-xs text-muted-foreground">
           <summary className="cursor-pointer font-medium text-foreground">
             手动输入 Token / JSON
           </summary>

@@ -227,13 +227,24 @@ export interface PlatformMaterial {
 }
 export type LocalTokenUserProfile = Record<string, unknown>;
 
+export interface LocalTokenCandidate {
+  token: string;
+  sequence?: number | null;
+  profile?: string | null;
+  sourcePath?: string | null;
+  updatedAtMs?: number | null;
+  userInfo?: LocalTokenUserProfile | null;
+}
+
 export interface LocalTokenReadResult {
   status: 'found' | 'missing' | 'deleted';
   token: string | null;
   sequence?: number | null;
   profile?: string | null;
   sourcePath?: string | null;
+  updatedAtMs?: number | null;
   userInfo?: LocalTokenUserProfile | null;
+  candidates?: LocalTokenCandidate[];
   logs?: string[];
   message?: string;
 }
