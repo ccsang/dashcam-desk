@@ -150,9 +150,8 @@ export async function reuseByteIdenticalTimeline(source:string,copy:string) {
   const [sourceInfo, copyInfo] = await Promise.all([stat(source), stat(copy)]);
   const sourceFast = fastCache.get(cacheKey(source, sourceInfo, 'ffprobe'));
   if (sourceFast) setBoundedCache(fastCache, cacheKey(copy, copyInfo, 'ffprobe'), sourceFast);
-  const pending=timeline(source);
-  setBoundedCache(decodedCache, cacheKey(copy, copyInfo), pending);
-  await pending;
+  const sourceDecoded = decodedCache.get(cacheKey(source, sourceInfo));
+  if (sourceDecoded) setBoundedCache(decodedCache, cacheKey(copy, copyInfo), sourceDecoded);
 }
 
 export async function hasConstantFrameRate(path:string,rate:number) {

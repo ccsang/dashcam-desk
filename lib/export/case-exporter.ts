@@ -3,12 +3,10 @@ import type { CasePlugins, PlatformMaterial, SourceDevice } from '../plugins/con
 import { offlineMaterial } from '../plugins/legacy.ts';
 import type { ClockFrame } from '../media/video-clock.ts';
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import {
   lstat,
   mkdir,
-  open,
   realpath,
   rename,
   rm,
@@ -18,6 +16,13 @@ import {
 import { basename, extname, join, resolve } from 'node:path';
 
 import { exactFrame, reuseByteIdenticalTimeline } from './exact-frame.ts';
+import {
+  canPrepareSourceFast,
+  prepareSourceMaterial,
+  recordVerifiedSourceCopy,
+  sha256File,
+  type PreparedSourceMaterial,
+} from './source-material.ts';
 import { contextChain } from '../recognition/context-chain.ts';
 import { measureFrame } from '../recognition/frame-quality.ts';
 import { matchingFrameOcr, targetFrameOcr } from './frame-recognition.ts';
@@ -166,46 +171,32 @@ function run(executable: string, args: readonly string[]): Promise<void> {
   });
 }
 
-const HASH_CHUNK_BYTES = 1024 * 1024;
+const MAX_CONCURRENT_FAST_COPIES = 3;
 
-async function sha256(path: string): Promise<string> {
-  const hash = createHash('sha256');
-  await new Promise<void>((resolvePromise, reject) => {
-    const stream = createReadStream(path, { highWaterMark: HASH_CHUNK_BYTES });
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.once('error', reject);
-    stream.once('end', resolvePromise);
-  });
-  return hash.digest('hex');
-}
-
-/** Single-pass copy + source SHA-256 followed by an independent read-back hash of the written copy. */
-async function copyAndVerifySource(sourcePath: string, destinationPath: string): Promise<{ sourceSha256: string; copySha256: string }> {
-  const sourceHash = createHash('sha256');
-  const src = await open(sourcePath, 'r');
-  try {
-    const dst = await open(destinationPath, 'w');
-    try {
-      const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
-      while (true) {
-        const { bytesRead } = await src.read(buffer, 0, buffer.length, null);
-        if (bytesRead === 0) break;
-        const slice = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
-        sourceHash.update(slice);
-        let written = 0;
-        while (written < bytesRead) {
-          const step = await dst.write(slice, written, bytesRead - written);
-          written += step.bytesWritten;
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (!items.length) return;
+  let cursor = 0;
+  let failed = false;
+  const workerCount = Math.min(limit, items.length);
+  const outcomes = await Promise.allSettled(
+    Array.from({ length: workerCount }, async () => {
+      while (!failed && cursor < items.length) {
+        const current = items[cursor++];
+        try {
+          await worker(current);
+        } catch (error) {
+          failed = true;
+          throw error;
         }
       }
-    } finally {
-      await dst.close();
-    }
-  } finally {
-    await src.close();
-  }
-  const copySha256 = await sha256(destinationPath);
-  return { sourceSha256: sourceHash.digest('hex'), copySha256 };
+    }),
+  );
+  const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+  if (firstFailure?.status === 'rejected') throw firstFailure.reason;
 }
 
 function caseStem(eventTime: Date, plate: string, timeZone: string): string {
@@ -395,10 +386,352 @@ export async function exportCase(
   const casePath = join(outputRoot, caseId);
   await mkdir(temporaryPath);
 
+  const inFlightTasks: Promise<unknown>[] = [];
+  const trackTask = <T>(promise: Promise<T>): Promise<T> => {
+    inFlightTasks.push(promise);
+    promise.catch(() => {});
+    return promise;
+  };
+
   try {
     const uploadPath = join(temporaryPath, 'upload.mp4');
+    const uploadDuration = sourceVideos.reduce(
+      (sum, source) => sum + source.durationSeconds,
+      0,
+    );
+    // Concatenation removes small clock gaps; use cumulative media offsets to
+    // protect the actual selected frames, not wall-clock distances between files.
+    const joinedOffsets = new Map<string, number>();
+    let joinedDuration = 0;
+    for (const source of sourceVideos) {
+      joinedOffsets.set(source.id, joinedDuration);
+      joinedDuration += source.durationSeconds;
+    }
+    const ids = sourceVideos.map((source) => source.id);
+
+    const offsets = evidenceRoles.map((role) => {
+      const selection = selections.find((frame) => frame.role === role)!;
+      return {
+        ...selection,
+        file: `${String(evidenceRoles.indexOf(role) + 1).padStart(2, '0')}_${role}.jpg`,
+        offset: selection.offsetSeconds,
+      };
+    });
+
+    interface SourceCopyDescriptor {
+      sourceVideo: (typeof sourceVideos)[number];
+      sourceIndex: number;
+      originalName: string;
+      originalPath: string;
+    }
+    const descriptors: SourceCopyDescriptor[] = sourceVideos.map((sourceVideo, sourceIndex) => {
+      const originalName =
+        sourceVideo.id === video.id
+          ? `original${extname(video.path).toLowerCase()}`
+          : `original_${String(sourceIndex + 1).padStart(2, '0')}${extname(sourceVideo.file.path).toLowerCase()}`;
+      return {
+        sourceVideo,
+        sourceIndex,
+        originalName,
+        originalPath: join(temporaryPath, originalName),
+      };
+    });
+
+    const preparedResults: Array<{ descriptor: SourceCopyDescriptor; prepared: PreparedSourceMaterial } | undefined> =
+      new Array(descriptors.length);
+    const descriptorById = new Map<string, SourceCopyDescriptor>(
+      descriptors.map((descriptor) => [descriptor.sourceVideo.id, descriptor]),
+    );
+    const requiredEvidenceIds = new Set(offsets.map((frame) => frame.videoId));
+
+    // Identify whether input.exportRange qualifies for a single-file direct trim
+    // so cross-volume copies can overlap local SSD transcode with slower remaining reads.
+    let singleDirectCandidate: {
+      descriptor: SourceCopyDescriptor;
+      start: number;
+      range: ExportRange;
+    } | null = null;
+    if (sourceVideos.length > 1 && input.exportRange) {
+      const preRange = input.exportRange;
+      const single = sourceVideos.find((source) => {
+        const start = joinedOffsets.get(source.id)!;
+        return (
+          preRange.startSeconds >= start &&
+          preRange.endSeconds < start + source.durationSeconds - 1 / 30 &&
+          offsets.every(
+            (frame) =>
+              frame.videoId === source.id &&
+              start + frame.offset >= start &&
+              start + frame.offset < start + source.durationSeconds,
+          )
+        );
+      });
+      if (single) {
+        const desc = descriptorById.get(single.id);
+        if (desc) {
+          singleDirectCandidate = {
+            descriptor: desc,
+            start: joinedOffsets.get(single.id)!,
+            range: preRange,
+          };
+        }
+      }
+    }
+
+    const extractEvidenceFromCopies = async () => {
+      const evidenceStarted = performance.now();
+      const frameResults = await Promise.allSettled(
+        offsets.map(async (frame) => {
+          const framePath = join(temporaryPath, frame.file);
+          const frameSource = sourceVideos.find((source) => source.id === frame.videoId)!;
+          const localCopyPath = descriptorById.get(frame.videoId)?.originalPath ?? frameSource.file.path;
+          const decoded =
+            frame.role === 'during'
+              ? duringDecoded
+              : await exactFrame(
+                  localCopyPath,
+                  frame.offset,
+                  options.ffmpegPath ?? 'ffmpeg',
+                );
+          const frameTime = new Date(videoTimeAt(frameSource, decoded.offsetSeconds));
+          const jpeg = writeEvidenceExif(decoded.jpeg, {
+            capturedAt: frameTime,
+            ...(input.gps ? { gps: input.gps } : {}),
+            timeZone,
+          });
+          await writeFile(framePath, jpeg);
+          const readBack = readJpegExif(jpeg, { timeZone });
+          if (
+            readBack.capturedAt === null ||
+            Math.floor(readBack.capturedAt.getTime() / 1000) !==
+              Math.floor(frameTime.getTime() / 1000)
+          ) {
+            throw new Error(`${frame.file} EXIF time verification failed.`);
+          }
+          if (
+            input.gps &&
+            (!readBack.gps ||
+              Math.abs(readBack.gps.latitude - input.gps.latitude) > 1e-6 ||
+              Math.abs(readBack.gps.longitude - input.gps.longitude) > 1e-6)
+          )
+            throw new Error(`${frame.file} EXIF GPS verification failed.`);
+          const independentExif = await verifyEvidenceExif(
+            framePath,
+            readBack.dateTimeOriginal!,
+            exportGps,
+          );
+          const measuredQuality = await measureFrame(framePath).catch(() => null);
+          const frameOcr = matchingFrameOcr(
+            input.recognition,
+            frame.videoId,
+            frame.sourceFingerprint,
+            decoded.offsetSeconds,
+          );
+          const targetOcr = targetFrameOcr(frameOcr, input.plate);
+          return {
+            quality: measuredQuality
+              ? {
+                  ...measuredQuality,
+                  source: 'exported-jpeg',
+                  sampleWidth: 320,
+                  sampleHeight: 180,
+                }
+              : null,
+            qualityStatus: measuredQuality ? 'measured' : 'unavailable',
+            plateCandidates: frameOcr,
+            plateText: targetOcr?.text ?? null,
+            plateConfidence: targetOcr?.confidence ?? null,
+            sourceFingerprint: frame.sourceFingerprint,
+            role: frame.role,
+            file: frame.file,
+            videoOffsetSeconds: decoded.offsetSeconds,
+            requestedOffsetSeconds: frame.offset,
+            frameIndex: decoded.frameIndex,
+            sourcePtsSeconds: decoded.ptsSeconds,
+            sourceVideoId: frame.videoId,
+            sourceFile: frameSource.file.name,
+            manualConfirmed: frame.manualConfirmed,
+            plateReadable: frame.plateReadable,
+            capturedAt: frameTime.toISOString(),
+            exifVerified: true,
+            exif: {
+              dateTimeOriginal: readBack.dateTimeOriginal,
+              gps: readBack.gps,
+              independentReadBack: independentExif,
+            },
+          };
+        }),
+      );
+      const failedFrame = frameResults.find((result) => result.status === 'rejected');
+      if (failedFrame?.status === 'rejected') throw failedFrame.reason;
+      const records = frameResults.map((result) => {
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
+      });
+      return {
+        frameRecords: records,
+        exportEvidence: performance.now() - evidenceStarted,
+      };
+    };
+
+    const runSingleDirectEncode = async (
+      singlePath: string,
+      sourceOffset: number,
+      range: ExportRange,
+      requiredOffsets: number[],
+    ) => {
+      const videoStarted = performance.now();
+      const localEncoding = await makeRangeVideo(
+        options.ffmpegPath ?? 'ffmpeg',
+        singlePath,
+        uploadPath,
+        {
+          startSeconds: range.startSeconds - sourceOffset,
+          endSeconds: range.endSeconds - sourceOffset,
+        },
+        input.muteAudio ?? true,
+        {
+          workDirectory: temporaryPath,
+          targetBytes: maxVideoBytes,
+          hardLimitBytes: maxVideoBytes,
+          maxFps: options.material?.maxFps,
+          maxDurationSeconds: options.material?.maxDurationSeconds,
+          minVideoBitrate1080p: options.material?.minVideoBitrate1080p,
+          ssimFloor: options.material?.ssimFloor,
+          audioBitrate: options.material?.audioBitrate,
+          codec: input.uploadCodec,
+          requiredOffsets: requiredOffsets.map((offset) => offset - sourceOffset),
+          qualityOffsets: requiredOffsets.map((offset) => offset - sourceOffset),
+          onProgress: options.onProgress,
+        },
+      );
+      return {
+        localEncoding,
+        sourceOffset,
+        range,
+        exportVideo: performance.now() - videoStarted,
+      };
+    };
+
+    let evidenceTask: Promise<{
+      frameRecords: Awaited<ReturnType<typeof extractEvidenceFromCopies>>['frameRecords'];
+      exportEvidence: number;
+    }> | null = null;
+    let overlappingVideoTask: Promise<
+      Awaited<ReturnType<typeof runSingleDirectEncode>> | null
+    > | null = null;
+
+    const maybeStartOverlappingStages = (allFastMode: boolean) => {
+      if (allFastMode) return;
+      if (
+        !evidenceTask &&
+        [...requiredEvidenceIds].every(
+          (id) => preparedResults[descriptorById.get(id)!.sourceIndex] !== undefined,
+        )
+      ) {
+        evidenceTask = trackTask(extractEvidenceFromCopies());
+      }
+      if (
+        evidenceTask &&
+        singleDirectCandidate &&
+        !overlappingVideoTask &&
+        preparedResults[singleDirectCandidate.descriptor.sourceIndex] !== undefined
+      ) {
+        const candidate = singleDirectCandidate;
+        overlappingVideoTask = trackTask(
+          (async () => {
+            const evidenceOut = await evidenceTask!;
+            const exactRequiredOffsets = evidenceOut.frameRecords.map(
+              (frame) => joinedOffsets.get(frame.sourceVideoId)! + frame.videoOffsetSeconds,
+            );
+            const inRange = exactRequiredOffsets.every(
+              (offset) =>
+                offset >= candidate.start &&
+                offset <
+                  candidate.start + candidate.descriptor.sourceVideo.durationSeconds,
+            );
+            if (!inRange) return null;
+            const keys = await videoKeyframes(candidate.descriptor.originalPath);
+            if (
+              Math.abs(keys[0] ?? Infinity) < 0.000001 &&
+              keys.some(
+                (key) =>
+                  key >= 0 &&
+                  key <= candidate.range.startSeconds - candidate.start + 0.00001,
+              )
+            ) {
+              return runSingleDirectEncode(
+                candidate.descriptor.originalPath,
+                candidate.start,
+                candidate.range,
+                exactRequiredOffsets,
+              );
+            }
+            return null;
+          })(),
+        );
+      }
+    };
+
     options.onProgress?.('复制原片并验证哈希');
     const copyStarted = performance.now();
+    const fastMask = await Promise.all(
+      descriptors.map((descriptor) =>
+        canPrepareSourceFast(descriptor.sourceVideo.file.path, temporaryPath),
+      ),
+    );
+    const allFast = fastMask.every(Boolean);
+    const verifyPromises: Promise<void>[] = [];
+    let copyAborted = false;
+
+    const prepareOne = async (descriptor: SourceCopyDescriptor) => {
+      if (copyAborted) return;
+      const prepared = await prepareSourceMaterial(
+        descriptor.sourceVideo.file.path,
+        descriptor.originalPath,
+      );
+      trackTask(prepared.verifyPromise);
+      verifyPromises.push(prepared.verifyPromise);
+      await trustedFile(descriptor.sourceVideo.file);
+      await reuseByteIdenticalTimeline(
+        descriptor.sourceVideo.file.path,
+        descriptor.originalPath,
+      );
+      preparedResults[descriptor.sourceIndex] = { descriptor, prepared };
+      maybeStartOverlappingStages(allFast);
+    };
+
+    try {
+      const fastDescriptors = descriptors.filter((_, idx) => fastMask[idx]);
+      const slowDescriptors = descriptors
+        .filter((_, idx) => !fastMask[idx])
+        .sort((left, right) => {
+          const leftPriority =
+            left.sourceVideo.id === video.id || requiredEvidenceIds.has(left.sourceVideo.id)
+              ? 0
+              : 1;
+          const rightPriority =
+            right.sourceVideo.id === video.id || requiredEvidenceIds.has(right.sourceVideo.id)
+              ? 0
+              : 1;
+          if (leftPriority !== rightPriority) return leftPriority - rightPriority;
+          return left.sourceIndex - right.sourceIndex;
+        });
+
+      await trackTask(
+        runWithConcurrency(fastDescriptors, MAX_CONCURRENT_FAST_COPIES, prepareOne),
+      );
+      for (const descriptor of slowDescriptors) {
+        await trackTask(prepareOne(descriptor));
+      }
+      await Promise.all(verifyPromises);
+    } catch (error) {
+      copyAborted = true;
+      throw error;
+    }
+
+    const exportMaterialCopy = performance.now() - copyStarted;
+    const preparedEntries = preparedResults.map((entry) => entry!);
     const sourceRecords: Array<{
       clockSegments?: VideoClockSegment[];
       retainedReviewSource?: RetainedReviewSource;
@@ -413,29 +746,14 @@ export async function exportCase(
       timestampSource?: string;
       videoClockFrames?: ClockFrame[];
       manualClock?: ManualVideoClock;
-    }> = [];
-    for (const [sourceIndex, sourceVideo] of sourceVideos.entries()) {
-      const originalName =
-        sourceVideo.id === video.id
-          ? `original${extname(video.path).toLowerCase()}`
-          : `original_${String(sourceIndex + 1).padStart(2, '0')}${extname(sourceVideo.file.path).toLowerCase()}`;
-      const originalPath = join(temporaryPath, originalName);
-      const { sourceSha256: hash, copySha256: copyHash } = await copyAndVerifySource(
-        sourceVideo.file.path,
-        originalPath,
-      );
-      await trustedFile(sourceVideo.file);
-      if (hash !== copyHash) throw new Error('原片复制校验失败，请重新导出。');
-      await reuseByteIdenticalTimeline(
-        sourceVideo.file.path,
-        join(temporaryPath, originalName),
-      );
+    }> = preparedEntries.map(({ descriptor, prepared }) => {
+      const { sourceVideo, originalName } = descriptor;
       const timingMetadata = sourceVideo.file.metadata as {
         timestampSource?: string;
         videoClockFrames?: ClockFrame[];
         manualClock?: ManualVideoClock;
       } | null;
-      sourceRecords.push({
+      return {
         clockSegments: sourceVideo.clockSegments,
         retainedReviewSource: retainedReviewSource(sourceVideo.file.metadata) ?? undefined,
         manualClock: timingMetadata?.manualClock,
@@ -446,12 +764,11 @@ export async function exportCase(
         fileName: sourceVideo.file.name,
         path: sourceVideo.file.path,
         sizeBytes: sourceVideo.file.size,
-        sha256: hash,
+        sha256: prepared.sha256,
         startTime: sourceVideo.startTime,
         durationSeconds: sourceVideo.durationSeconds,
-      });
-    }
-    const exportMaterialCopy = performance.now() - copyStarted;
+      };
+    });
     const sourceHash = sourceRecords.find(
       (source) => source.id === video.id,
     )!.sha256;
@@ -462,120 +779,17 @@ export async function exportCase(
         .join(''),
       'utf8',
     );
-    const offsets = evidenceRoles.map((role) => {
-      const selection = selections.find((frame) => frame.role === role)!;
-      return {
-        ...selection,
-        file: `${String(evidenceRoles.indexOf(role) + 1).padStart(2, '0')}_${role}.jpg`,
-        offset: selection.offsetSeconds,
-      };
-    });
-    const evidenceStarted = performance.now();
-    const frameResults = await Promise.allSettled(offsets.map(async (frame) => {
-      const framePath = join(temporaryPath, frame.file);
-      const frameSource = sourceVideos.find(
-        (source) => source.id === frame.videoId,
-      )!;
-      const decoded = frame.role === 'during' ? duringDecoded : await exactFrame(
-        frameSource.file.path,
-        frame.offset,
-        options.ffmpegPath ?? 'ffmpeg',
-      );
-      const frameTime = new Date(videoTimeAt(frameSource, decoded.offsetSeconds));
-      const jpeg = writeEvidenceExif(decoded.jpeg, {
-        capturedAt: frameTime,
-        ...(input.gps ? { gps: input.gps } : {}),
-        timeZone,
-      });
-      await writeFile(framePath, jpeg);
-      const readBack = readJpegExif(jpeg, { timeZone });
-      if (
-        readBack.capturedAt === null ||
-        Math.floor(readBack.capturedAt.getTime() / 1000) !==
-          Math.floor(frameTime.getTime() / 1000)
-      ) {
-        throw new Error(`${frame.file} EXIF time verification failed.`);
-      }
-      if (
-        input.gps &&
-        (!readBack.gps ||
-          Math.abs(readBack.gps.latitude - input.gps.latitude) > 1e-6 ||
-          Math.abs(readBack.gps.longitude - input.gps.longitude) > 1e-6)
-      )
-        throw new Error(`${frame.file} EXIF GPS verification failed.`);
-      const independentExif = await verifyEvidenceExif(
-        framePath,
-        readBack.dateTimeOriginal!,
-        exportGps,
-      );
-      const measuredQuality = await measureFrame(framePath).catch(() => null);
-      const frameOcr = matchingFrameOcr(
-        input.recognition,
-        frame.videoId,
-        frame.sourceFingerprint,
-        decoded.offsetSeconds,
-      );
-      const targetOcr = targetFrameOcr(frameOcr, input.plate);
-      return {
-        quality: measuredQuality
-          ? {
-              ...measuredQuality,
-              source: 'exported-jpeg',
-              sampleWidth: 320,
-              sampleHeight: 180,
-            }
-          : null,
-        qualityStatus: measuredQuality ? 'measured' : 'unavailable',
-        plateCandidates: frameOcr,
-        plateText: targetOcr?.text ?? null,
-        plateConfidence: targetOcr?.confidence ?? null,
-        sourceFingerprint: frame.sourceFingerprint,
-        role: frame.role,
-        file: frame.file,
-        videoOffsetSeconds: decoded.offsetSeconds,
-        requestedOffsetSeconds: frame.offset,
-        frameIndex: decoded.frameIndex,
-        sourcePtsSeconds: decoded.ptsSeconds,
-        sourceVideoId: frame.videoId,
-        sourceFile: frameSource.file.name,
-        manualConfirmed: frame.manualConfirmed,
-        plateReadable: frame.plateReadable,
-        capturedAt: frameTime.toISOString(),
-        exifVerified: true,
-        exif: {
-          dateTimeOriginal: readBack.dateTimeOriginal,
-          gps: readBack.gps,
-          independentReadBack: independentExif,
-        },
-      };
-    }));
-    const failedFrame = frameResults.find(result => result.status === 'rejected');
-    if (failedFrame?.status === 'rejected') throw failedFrame.reason;
-    const frameRecords = frameResults.map(result => {
-      if (result.status === 'rejected') throw result.reason;
-      return result.value;
-    });
-    const exportEvidence = performance.now() - evidenceStarted;
+    if (!evidenceTask) {
+      options.onProgress?.('提取并校验证据图');
+      evidenceTask = trackTask(extractEvidenceFromCopies());
+    }
+    const { frameRecords, exportEvidence } = await evidenceTask;
 
     let uploadSource = join(temporaryPath, sourceRecords[0].file);
-    const uploadDuration = sourceRecords.reduce(
-      (sum, source) => sum + source.durationSeconds,
-      0,
-    );
-    // Concatenation removes small clock gaps; use cumulative media offsets to
-    // protect the actual selected frames, not wall-clock distances between files.
-    const joinedOffsets = new Map<string, number>();
-    let joinedDuration = 0;
-    for (const source of sourceRecords) {
-      joinedOffsets.set(source.id, joinedDuration);
-      joinedDuration += source.durationSeconds;
-    }
     const requiredOffsets = frameRecords.map(
       (frame) =>
         joinedOffsets.get(frame.sourceVideoId)! + frame.videoOffsetSeconds,
     );
-    options.onProgress?.('准备提交视频');
-    const ids = sourceRecords.map((source) => source.id);
     const defaultSuggestion = suggestBudgetAwareRange(
       uploadDuration,
       requiredOffsets,
@@ -592,65 +806,56 @@ export async function exportCase(
       sourceVideoIds: ids,
     };
     validateExportRange(range, uploadDuration, ids);
-    // If the complete selected range and its aligned start are inside one
-    // source, there is no need to write and re-read a concatenation of every
-    // original. Preserve the joined timeline in the returned metadata.
-    let sourceOffset = 0;
+
+    let localEncodingResult: Awaited<ReturnType<typeof runSingleDirectEncode>> | null =
+      overlappingVideoTask ? await overlappingVideoTask : null;
     let joinedPath: string | null = null;
-    if (sourceRecords.length > 1) {
-      let direct = false;
-      const single = sourceRecords.find((source) => {
-        const start = joinedOffsets.get(source.id)!;
-        return range.startSeconds >= start &&
-          range.endSeconds < start + source.durationSeconds - 1 / 30 &&
-          requiredOffsets.every(offset => offset >= start && offset < start + source.durationSeconds);
-      });
-      if (single) {
-        const start = joinedOffsets.get(single.id)!;
-        const candidate = join(temporaryPath, single.file);
-        const keys = await videoKeyframes(candidate);
-        if (Math.abs(keys[0] ?? Infinity) < 0.000001 &&
-            keys.some(key => key >= 0 && key <= range.startSeconds - start + 0.00001)) {
-          uploadSource = candidate;
-          sourceOffset = start;
-          direct = true;
+    if (!localEncodingResult) {
+      options.onProgress?.('准备提交视频');
+      // If the complete selected range and its aligned start are inside one
+      // source, there is no need to write and re-read a concatenation of every
+      // original. Preserve the joined timeline in the returned metadata.
+      let sourceOffset = 0;
+      if (sourceRecords.length > 1) {
+        let direct = false;
+        const single = sourceRecords.find((source) => {
+          const start = joinedOffsets.get(source.id)!;
+          return range.startSeconds >= start &&
+            range.endSeconds < start + source.durationSeconds - 1 / 30 &&
+            requiredOffsets.every(offset => offset >= start && offset < start + source.durationSeconds);
+        });
+        if (single) {
+          const start = joinedOffsets.get(single.id)!;
+          const candidate = join(temporaryPath, single.file);
+          const keys = await videoKeyframes(candidate);
+          if (Math.abs(keys[0] ?? Infinity) < 0.000001 &&
+              keys.some(key => key >= 0 && key <= range.startSeconds - start + 0.00001)) {
+            uploadSource = candidate;
+            sourceOffset = start;
+            direct = true;
+          }
+        }
+        if (!direct) {
+          const concatPath = join(temporaryPath, '.concat.txt');
+          joinedPath = join(temporaryPath, '.joined.mp4');
+          uploadSource = joinedPath;
+          await writeFile(concatPath, sourceRecords.map((source) => `file '${source.file}'`).join('\n'));
+          await run(options.ffmpegPath ?? 'ffmpeg', [
+            '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat',
+            '-safe', '0', '-i', concatPath, '-map', '0', '-c', 'copy', uploadSource,
+          ]);
+          await rm(concatPath);
         }
       }
-      if (!direct) {
-        const concatPath = join(temporaryPath, '.concat.txt');
-        joinedPath = join(temporaryPath, '.joined.mp4');
-        uploadSource = joinedPath;
-        await writeFile(concatPath, sourceRecords.map((source) => `file '${source.file}'`).join('\n'));
-        await run(options.ffmpegPath ?? 'ffmpeg', [
-          '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat',
-          '-safe', '0', '-i', concatPath, '-map', '0', '-c', 'copy', uploadSource,
-        ]);
-        await rm(concatPath);
-      }
+      options.onProgress?.('按选定范围导出并检查大小');
+      localEncodingResult = await trackTask(
+        runSingleDirectEncode(uploadSource, sourceOffset, range, requiredOffsets),
+      );
+    } else {
+      options.onProgress?.('按选定范围导出并检查大小');
     }
-    options.onProgress?.('按选定范围导出并检查大小');
-    const videoStarted = performance.now();
-    const localEncoding = await makeRangeVideo(
-      options.ffmpegPath ?? 'ffmpeg',
-      uploadSource,
-      uploadPath,
-      { startSeconds: range.startSeconds - sourceOffset, endSeconds: range.endSeconds - sourceOffset },
-      input.muteAudio ?? true,
-      {
-        workDirectory: temporaryPath,
-        targetBytes: maxVideoBytes,
-        hardLimitBytes: maxVideoBytes,
-        maxFps: options.material?.maxFps,
-        maxDurationSeconds: options.material?.maxDurationSeconds,
-        minVideoBitrate1080p: options.material?.minVideoBitrate1080p,
-        ssimFloor: options.material?.ssimFloor,
-        audioBitrate: options.material?.audioBitrate,
-        codec: input.uploadCodec,
-        requiredOffsets: requiredOffsets.map(offset => offset - sourceOffset),
-        qualityOffsets: requiredOffsets.map(offset => offset - sourceOffset),
-        onProgress: options.onProgress,
-      },
-    );
+
+    const { localEncoding, sourceOffset, exportVideo } = localEncodingResult;
     const shiftQuality = (quality: typeof localEncoding.quality) => {
       if (!sourceOffset || !quality || typeof quality !== 'object' || !('frames' in quality) || !Array.isArray(quality.frames)) return quality;
       return {...quality, frames: quality.frames.map(frame => ({
@@ -675,7 +880,6 @@ export async function exportCase(
           }))}
         : {}),
     };
-    const exportVideo = performance.now() - videoStarted;
     if (joinedPath) await rm(joinedPath);
     const uploadStat = await stat(uploadPath);
     if (maxVideoBytes !== null && uploadStat.size >= maxVideoBytes)
@@ -693,7 +897,7 @@ export async function exportCase(
         ) ?? sourceRecords[0];
       return videoTimeAt(segment, offset - joinedOffsets.get(segment.id)!, end);
     };
-    const uploadSha256 = await sha256(uploadPath);
+    const uploadSha256 = await sha256File(uploadPath, { sizeBytes: uploadStat.size });
     const metadata = {
       schemaVersion: 1,
       reportingChannel: material.channel,
@@ -799,6 +1003,16 @@ export async function exportCase(
       'utf8',
     );
     await rename(temporaryPath, casePath);
+    await Promise.all(
+      preparedEntries.map(({ descriptor, prepared }) =>
+        recordVerifiedSourceCopy(
+          descriptor.sourceVideo.file.path,
+          prepared.sourceIdentity,
+          prepared.sha256,
+          join(casePath, descriptor.originalName),
+        ),
+      ),
+    );
     return {
       evidenceEventTime: evidenceEventTime.toISOString(),
       caseId,
@@ -830,6 +1044,7 @@ export async function exportCase(
       summary,
     };
   } catch (error) {
+    await Promise.allSettled(inFlightTasks);
     await rm(temporaryPath, { recursive: true, force: true });
     throw error;
   }
