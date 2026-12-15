@@ -11,7 +11,7 @@ import (
 )
 
 func platformUpdaterAvailability(channel string, smoke bool) (bool, string) {
-	if smoke || channel != "production" || appUpdateFeed == "" || appUpdatePublicKey == "" {
+	if smoke || channel != "production" || appUpdateFeed == "" || appUpdatePublicKey == "" || mygo.IsDev() {
 		return false, "dev"
 	}
 	if !mygo.Updater.Enabled() {

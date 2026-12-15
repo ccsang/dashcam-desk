@@ -124,6 +124,7 @@ export function buildGoLdflags({
   }
   if (production) {
     parts.push('-X main.appChannel=production');
+    parts.push('-X github.com/egoist/mygo.production=1');
   }
   if (shortVersion) {
     parts.push(`-X main.appVersion=${shortVersion}`);

@@ -158,9 +158,19 @@ void test('resolveUpdaterConfig and buildGoLdflags inject MyGo feed/key for prod
     updater: enabled,
   });
   assert.match(ldflags, /-X main\.appChannel=production/);
+  assert.match(ldflags, /-X github\.com\/egoist\/mygo\.production=1/);
   assert.match(ldflags, /-X github\.com\/egoist\/mygo\.packageVersion=0\.2\.2/);
   assert.match(ldflags, /-X github\.com\/egoist\/mygo\.packageUpdateFeed=https:\/\/github\.com\/ccsang\/dashcam-desk\/releases\/latest\/download\/update-windows-amd64\.json/);
   assert.match(ldflags, /-X github\.com\/egoist\/mygo\.packageUpdateKey=/);
   assert.match(ldflags, /-X main\.appUpdateFeed=/);
   assert.match(ldflags, /-X main\.appUpdatePublicKey=/);
+
+  const devLdflags = buildGoLdflags({
+    production: false,
+    platform: 'darwin',
+    shortVersion: '0.2.2',
+    bundleId: 'com.accidant.desktop.mygo',
+    updater: disabled,
+  });
+  assert.doesNotMatch(devLdflags, /github\.com\/egoist\/mygo\.production=1/);
 });
