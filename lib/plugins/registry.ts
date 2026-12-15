@@ -49,8 +49,10 @@ export class PluginRegistry {
     try {
       registry.refresh();
       registry.store.transaction(() => {
+        const activeBuiltinIds = new Set<string>();
         for (const definition of options.builtins) {
           const manifest = validateManifest(definition.manifest, registry.hostVersion);
+          activeBuiltinIds.add(manifest.id);
           const contentHash = options.builtinHashes?.[manifest.id] ?? createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
           const existing = registry.states.find(state => state.id === manifest.id);
           registry.builtins.set(contentHash, definition);
@@ -59,6 +61,13 @@ export class PluginRegistry {
             registry.store.saveState({...registry.initialState(manifest, contentHash, true), ...(existing ? {...existing,
               enabled: definition.fixed || existing.enabled, hash: contentHash, config: compatibleConfig(manifest, existing.config),
             } : {})});
+        }
+        // Retired built-in plugins from older app versions no longer ship their runtime code;
+        // remove their active/UI state and default bindings while preserving case_plugin_bindings history.
+        for (const state of registry.states) {
+          if (registry.installMap.get(state.hash)?.sourceKind === 'builtin' && !activeBuiltinIds.has(state.id)) {
+            registry.store.remove(state.id);
+          }
         }
       });
       await registry.reconcile();

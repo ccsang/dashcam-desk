@@ -187,3 +187,57 @@ void test('isolated side database replaces corruption and reaps abandoned instal
     assert.deepEqual(shape(dbPath),before);
   } finally {await registry.close();}
 }));
+
+void test('startup prunes retired builtin plugins and stale default bindings while keeping case history bindings', async () => withFixture(async root => {
+  const profile = join(root, 'profile');
+  const retiredBuiltin: PluginDefinition = {
+    manifest: {
+      id: 'builtin.platform.legacy-removed',
+      name: '旧版内置平台',
+      version: '1.0.0',
+      hostApi: '^1.0',
+      runtime: 'builtin',
+      provides: ['platform.material@1'],
+      configSchema: emptyConfig,
+      materialSpec: {
+        channel: 'legacy-sz',
+        requireReadablePlate: true,
+        maxFps: 30,
+        codecs: ['h264'],
+        coordinates: 'GCJ-02',
+      },
+    },
+    apply: () => ({
+      extensions: {
+        'platform.material@1': {
+          channel: 'legacy-sz',
+          requireReadablePlate: true,
+          evidenceRoles: ['before', 'during', 'after'],
+          maxFps: 30,
+          codecs: ['h264'],
+          coordinates: 'GCJ-02',
+          renderReport: () => 'legacy',
+        },
+      },
+    }),
+  };
+
+  let registry = await PluginRegistry.open({ profile, builtins: [...builtinPlugins, retiredBuiltin] });
+  try {
+    await registry.selectDefault('platform.material@1', 'builtin.platform.legacy-removed');
+    const retiredRef = registry.list().find(entry => entry.id === 'builtin.platform.legacy-removed')!;
+    registry.bindCase('legacy-case-01', { material: { id: retiredRef.id, version: retiredRef.version, contentHash: retiredRef.contentHash, name: retiredRef.name } });
+    assert.equal(registry.defaultBindings()['platform.material@1'], 'builtin.platform.legacy-removed');
+  } finally {
+    await registry.close();
+  }
+
+  registry = await PluginRegistry.open({ profile, builtins: builtinPlugins });
+  try {
+    assert.equal(registry.list().some(entry => entry.id === 'builtin.platform.legacy-removed'), false);
+    assert.equal(registry.defaultBindings()['platform.material@1'], undefined);
+    assert.equal(registry.casePlugins('legacy-case-01').material?.id, 'builtin.platform.legacy-removed');
+  } finally {
+    await registry.close();
+  }
+}));
