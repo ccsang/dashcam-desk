@@ -16,15 +16,15 @@ void test('location search keeps true provider coordinates and rejects missing, 
   assert.ok(Math.abs(submitted.latitude - 22.6) < 1e-7);
   assert.ok(Math.abs(submitted.longitude - 113.9) < 1e-7);
 });
-void test('search is a read-only Shenzhen lookup with a server-only key and sanitized failures', async () => {
+void test('search defaults to nationwide lookup and supports explicit city restriction when configured', async () => {
   let calls = 0;
   const request: typeof fetch = async input => {
     calls++;
     assert.ok(input instanceof URL);
     const url = input;
     assert.equal(url.pathname, '/v3/place/text');
-    assert.equal(url.searchParams.get('city'), '440300');
-    assert.equal(url.searchParams.get('citylimit'), 'true');
+    assert.equal(url.searchParams.get('city'), null);
+    assert.equal(url.searchParams.get('citylimit'), null);
     assert.equal(url.searchParams.get('keywords'), '合成路口');
     return Response.json({ status: '1', pois: [poi] });
   };

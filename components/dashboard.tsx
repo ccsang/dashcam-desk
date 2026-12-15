@@ -88,6 +88,11 @@ import {
   mergeRecognitionSuggestions,
 } from '@/lib/review/recognition-suggestions';
 import { VideoClockEditor, type ClockVideo } from './video-clock-editor';
+import { OnboardingWizard } from './onboarding-wizard';
+import {
+  defaultOnboardingSettings,
+  type OnboardingSettings,
+} from '../lib/onboarding/settings';
 import { shouldPromptVideoClockCalibration } from '../lib/media/clock-calibration-prompt';
 import * as React from 'react';
 const StatisticsPage = React.lazy(() => import('./statistics-page'));
@@ -216,10 +221,21 @@ type ScanEvent = {
 
 type ScanResponse = {
   clockVideos?: ClockVideo[];
+  anchorPlugin?: PluginRef;
+  anchorStats?: { photos: number; lockedVideos: number; totalVideos: number };
   root: string;
   stats: ScanStats;
   events: ScanEvent[];
   warnings: string[];
+};
+
+type ProbeVideoItem = {
+  path: string;
+  relativePath: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  locked: boolean;
 };
 
 type HealthResponse = {
@@ -281,9 +297,12 @@ type HealthState =
   | { status: 'offline'; details: string };
 
 type ScanInput = {
-  directory: string;
+  directory?: string;
+  files?: string[];
   timeOffsetSeconds: number;
   sourcePluginId?: string;
+  anchorPluginId?: string;
+  selectedFiles?: string[];
 };
 
 type ModelContextLike = {
@@ -589,22 +608,93 @@ function DashboardContent() {
     return () => {current = false;};
   }, [mygo, desktopView, selectedEvent?.id]);
   const [sourceChoice, setSourceChoice] = React.useState('');
-  const [sourceProbe, setSourceProbe] = React.useState<{directory: string; source: PluginRef; choices: PluginRef[]}>();
+  const [anchorChoice, setAnchorChoice] = React.useState('');
+  const [importMode, setImportMode] = React.useState<'directory' | 'files'>('directory');
+  const [selectedMediaFiles, setSelectedMediaFiles] = React.useState<string[]>([]);
+  const [videoFilterQuery, setVideoFilterQuery] = React.useState('');
+  const [onlyLockedVideos, setOnlyLockedVideos] = React.useState(false);
+  const [checkedVideoPaths, setCheckedVideoPaths] = React.useState<string[]>([]);
+  const [zeroPhotoPrompt, setZeroPhotoPrompt] = React.useState<{
+    directory: string;
+    lockedVideos: number;
+    totalVideos: number;
+  } | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = React.useState(false);
+  const [onboardingSettings, setOnboardingSettings] = React.useState<OnboardingSettings>(defaultOnboardingSettings);
+  const [sourceProbe, setSourceProbe] = React.useState<{
+    directory: string;
+    source: PluginRef;
+    choices: PluginRef[];
+    anchor?: PluginRef | null;
+    anchorChoices?: PluginRef[];
+    stats?: { photos: number; lockedVideos: number; totalVideos: number };
+    videos?: ProbeVideoItem[];
+  }>();
   React.useEffect(() => {
-    if (!mygo || !importOpen || !directory.trim()) return;
+    let active = true;
+    void fetch('/api/local/settings/onboarding')
+      .then(async response => {
+        if (!response.ok) return null;
+        return (await response.json()) as {
+          settings?: OnboardingSettings;
+          shouldPrompt?: boolean;
+        };
+      })
+      .then(payload => {
+        if (!active || !payload) return;
+        if (payload.settings) {
+          setOnboardingSettings(payload.settings);
+          setAnchorChoice(current => current || payload.settings!.anchorPluginId);
+        }
+        if (payload.shouldPrompt) setOnboardingOpen(true);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+  React.useEffect(() => {
+    if (!importOpen || importMode !== 'directory' || !directory.trim()) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void fetch('/api/local/imports/probe', {method: 'POST', signal: controller.signal,
-        headers: {'content-type':'application/json'}, body: JSON.stringify({directory})})
+      void fetch('/api/local/imports/probe', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {'content-type':'application/json'},
+        body: JSON.stringify({
+          directory,
+          ...(anchorChoice ? { anchorPluginId: anchorChoice } : {}),
+        }),
+      })
         .then(async response => {
           if (!response.ok || controller.signal.aborted) return;
-          const probe = await response.json() as {source: PluginRef; choices: PluginRef[]};
-          if (!controller.signal.aborted) setSourceProbe({...probe, directory});
+          const probe = await response.json() as {
+            source: PluginRef;
+            choices: PluginRef[];
+            anchor?: PluginRef | null;
+            anchorChoices?: PluginRef[];
+            stats?: { photos: number; lockedVideos: number; totalVideos: number };
+            videos?: ProbeVideoItem[];
+          };
+          if (controller.signal.aborted) return;
+          setSourceProbe({...probe, directory});
+          if (probe.videos && probe.videos.length > 30) {
+            setCheckedVideoPaths(probe.videos.slice(0, 20).map(item => item.path));
+          } else {
+            setCheckedVideoPaths([]);
+          }
         }).catch(() => {});
     }, 140);
     return () => {window.clearTimeout(timer); controller.abort();};
-  }, [directory, importOpen, mygo, marketState]);
-  const activeSourceProbe = sourceProbe?.directory === directory ? sourceProbe : undefined;
+  }, [directory, anchorChoice, importMode, importOpen, marketState]);
+  const activeSourceProbe = importMode === 'directory' && sourceProbe?.directory === directory ? sourceProbe : undefined;
+  const activeAnchorId =
+    (activeSourceProbe?.anchorChoices?.some(plugin => plugin.id === anchorChoice) ? anchorChoice : undefined) ??
+    activeSourceProbe?.anchor?.id ??
+    anchorChoice ??
+    onboardingSettings.anchorPluginId;
+  const requiresVideoPickPreview =
+    importMode === 'directory' &&
+    activeAnchorId === 'builtin.anchor.all-videos' &&
+    (activeSourceProbe?.videos?.length ?? 0) > 30;
   const [importProgress, setImportProgress] = React.useState<{
     discovered: number;
     photos: number;
@@ -879,23 +969,27 @@ function DashboardContent() {
 
   const performScan = React.useCallback(
     async (input: ScanInput) => {
-      const targetDirectory = input.directory.trim();
-      if (!targetDirectory) {
-        const message = '请先选择或输入素材目录。';
+      const hasFiles = Array.isArray(input.files) && input.files.length > 0;
+      const targetDirectory = (input.directory ?? '').trim();
+      if (!hasFiles && !targetDirectory) {
+        const message = '请先选择视频文件或输入素材目录。';
         setError(message);
         throw new Error(message);
       }
 
       const requestId = ++scanSequence.current;
       const normalizedInput = {
-        directory: targetDirectory,
-        sourcePluginId: input.sourcePluginId,
+        ...(hasFiles ? { files: input.files } : { directory: targetDirectory }),
+        ...(input.sourcePluginId ? { sourcePluginId: input.sourcePluginId } : {}),
+        ...(input.anchorPluginId ? { anchorPluginId: input.anchorPluginId } : {}),
+        ...(input.selectedFiles?.length ? { selectedFiles: input.selectedFiles } : {}),
         timeOffsetSeconds: Number.isFinite(input.timeOffsetSeconds)
           ? input.timeOffsetSeconds
           : 0,
       };
 
-      setDirectory(normalizedInput.directory);
+      if (!hasFiles && targetDirectory) setDirectory(targetDirectory);
+      setZeroPhotoPrompt(null);
       setTimeOffsetInput(String(normalizedInput.timeOffsetSeconds));
       setIsScanning(true);
       setError(null);
@@ -948,6 +1042,16 @@ function DashboardContent() {
 
         if (requestId === scanSequence.current) {
           setResult(payload);
+          const usedPhotoAnchor = !normalizedInput.anchorPluginId || normalizedInput.anchorPluginId === 'builtin.anchor.photo';
+          if (!hasFiles && usedPhotoAnchor && payload.events.length === 0 && payload.stats.videos > 0) {
+            setZeroPhotoPrompt({
+              directory: payload.root || targetDirectory,
+              lockedVideos: payload.anchorStats?.lockedVideos ?? 0,
+              totalVideos: payload.stats.videos,
+            });
+            setDirectory(payload.root || targetDirectory);
+            return payload;
+          }
           if (normalizedInput.timeOffsetSeconds !== 0)
             logUsage('feature_used','desktop',{source:'library',action:'calibrate',count:Math.min(payload.stats.matched,99)});
           try {
@@ -974,14 +1078,14 @@ function DashboardContent() {
           if (importedQuery)
             await window.evidenceDesktop?.setLibraryQuery?.(importedQuery);
           setImportMessage(
-            `导入完成 · ${payload.stats.photos} 张照片 · 已定位到本次导入`,
+            `导入完成 · ${payload.events.length} 个案件 · 已定位到本次导入`,
           );
           setImportOpen(false);
           setDesktopView('exports');
           setHistoryDetailOpen(false);
           setLibraryMount((n) => n + 1);
           setHistoryRefresh((n) => n + 1);
-          setDirectory(payload.root || normalizedInput.directory);
+          if (!hasFiles) setDirectory(payload.root || targetDirectory);
         }
 
         return payload;
@@ -1109,16 +1213,56 @@ function DashboardContent() {
     }
   }, []);
 
+  const pickMediaFiles = React.useCallback(async () => {
+    if (!window.evidenceDesktop?.chooseMediaFiles) return;
+    setIsPicking(true);
+    setError(null);
+    try {
+      const files = await window.evidenceDesktop.chooseMediaFiles();
+      if (files && files.length > 0) {
+        setImportMode('files');
+        setSelectedMediaFiles(files);
+        setZeroPhotoPrompt(null);
+        setImportOpen(true);
+      }
+    } catch (pickError) {
+      setError(getErrorMessage(pickError, '无法选择视频文件。'));
+    } finally {
+      setIsPicking(false);
+    }
+  }, []);
+
   const submitScan = React.useCallback(
     (event?: React.SubmitEvent<HTMLFormElement>) => {
       event?.preventDefault();
+      if (importMode === 'files') {
+        void performScan({
+          files: selectedMediaFiles,
+          timeOffsetSeconds: parseTimeOffset(timeOffsetInput),
+          anchorPluginId: 'builtin.anchor.all-videos',
+        }).catch(() => undefined);
+        return;
+      }
       void performScan({
         directory,
         timeOffsetSeconds: parseTimeOffset(timeOffsetInput),
         sourcePluginId: activeSourceProbe?.choices.some(plugin => plugin.id === sourceChoice) ? sourceChoice : undefined,
+        anchorPluginId: activeAnchorId || undefined,
+        ...(requiresVideoPickPreview ? { selectedFiles: checkedVideoPaths } : {}),
       }).catch(() => undefined);
     },
-    [activeSourceProbe?.choices, sourceChoice, directory, performScan, timeOffsetInput],
+    [
+      activeAnchorId,
+      activeSourceProbe?.choices,
+      checkedVideoPaths,
+      directory,
+      importMode,
+      performScan,
+      requiresVideoPickPreview,
+      selectedMediaFiles,
+      sourceChoice,
+      timeOffsetInput,
+    ],
   );
 
   async function switchPlatform(channel: string) {
@@ -1532,6 +1676,7 @@ function DashboardContent() {
         id: 'offline',
         name: offlinePlatformPlugin?.name ?? '线下交警反馈',
         maxBytes: null as number | null,
+        requireGps: false,
         missing: false,
       };
     }
@@ -1540,6 +1685,7 @@ function DashboardContent() {
         id: 'local-only',
         name: '仅本地导出',
         maxBytes: null as number | null,
+        requireGps: false,
         missing: false,
       };
     }
@@ -1551,6 +1697,7 @@ function DashboardContent() {
           id: selected.id,
           name: selected.name,
           maxBytes: typeof policy?.maxBytes === 'number' && policy.maxBytes > 0 ? policy.maxBytes : null,
+          requireGps: policy?.requireGps ?? true,
           missing: false,
         };
       }
@@ -1560,6 +1707,7 @@ function DashboardContent() {
           id: targetPlatformId,
           name: storedPlugin?.name ?? targetPlatformId,
           maxBytes: null as number | null,
+          requireGps: true,
           missing: true,
         };
       }
@@ -1572,6 +1720,7 @@ function DashboardContent() {
         id: first.id,
         name: first.name,
         maxBytes: typeof policy?.maxBytes === 'number' && policy.maxBytes > 0 ? policy.maxBytes : null,
+        requireGps: policy?.requireGps ?? true,
         missing: false,
       };
     }
@@ -1579,6 +1728,7 @@ function DashboardContent() {
       id: 'local-only',
       name: '仅本地导出',
       maxBytes: null as number | null,
+      requireGps: false,
       missing: false,
     };
   }, [activeOnlinePlatforms, caseState, marketState, offlinePlatformPlugin, targetPlatformId]);
@@ -1586,6 +1736,7 @@ function DashboardContent() {
   const readiness = selectedMatch
     ? reviewIssues({
         offline: offlineStates.includes(caseState),
+        requireGps: platformSelection.requireGps,
         stale: staleReview,
         fields: caseFields,
         gps: gpsReview,
@@ -3010,6 +3161,7 @@ function DashboardContent() {
               <Button
                 hidden={desktopView !== 'exports'}
                 onClick={() => {
+                  setZeroPhotoPrompt(null);
                   setImportOpen(true);
                   setError(null);
                 }}
@@ -3032,37 +3184,181 @@ function DashboardContent() {
             <Dialog
               open={importOpen}
               onOpenChange={(open) => {
-                if (!isScanning) setImportOpen(open);
+                if (!isScanning) {
+                  setImportOpen(open);
+                  if (!open) setZeroPhotoPrompt(null);
+                }
               }}
             >
-              <DialogContent>
+              <DialogContent className={requiresVideoPickPreview ? 'sm:max-w-2xl' : undefined}>
                 <DialogTitle>导入素材</DialogTitle>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={importMode === 'directory' ? 'default' : 'outline'}
+                    disabled={isScanning}
+                    onClick={() => { setImportMode('directory'); setError(null); }}
+                  >
+                    导入文件夹
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={importMode === 'files' ? 'default' : 'outline'}
+                    disabled={isScanning || !window.evidenceDesktop?.chooseMediaFiles}
+                    onClick={() => { setImportMode('files'); setError(null); setZeroPhotoPrompt(null); }}
+                  >
+                    选择视频文件
+                  </Button>
+                </div>
                 <form onSubmit={submitScan} className="space-y-4">
-                  <div className="flex gap-2">
-                    <Input
-                      aria-label="素材目录"
-                      value={directory}
-                      disabled={isScanning}
-                      onChange={(e) => {setDirectory(e.target.value); setSourceChoice('');}}
-                      placeholder="选择存储卡或素材文件夹"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={isScanning || isPicking}
-                      onClick={() => void pickDirectory()}
-                    >
-                      选择目录
-                    </Button>
-                  </div>
-                  {activeSourceProbe && <label className="flex items-center gap-2 text-sm">
-                    素材来源
-                    <select className="h-8 min-w-0 rounded-md border bg-background px-2" disabled={isScanning}
-                      value={activeSourceProbe.choices.some(plugin => plugin.id === sourceChoice) ? sourceChoice : activeSourceProbe.source.id}
-                      onChange={event => setSourceChoice(event.target.value)}>
-                      {activeSourceProbe.choices.map(plugin => <option key={plugin.id} value={plugin.id}>{plugin.name}</option>)}
-                    </select>
-                  </label>}
+                  {importMode === 'directory' ? (
+                    <>
+                      <div className="flex gap-2">
+                        <Input
+                          aria-label="素材目录"
+                          value={directory}
+                          disabled={isScanning}
+                          onChange={(e) => {setDirectory(e.target.value); setSourceChoice(''); setZeroPhotoPrompt(null);}}
+                          placeholder="选择存储卡或素材文件夹"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={isScanning || isPicking}
+                          onClick={() => void pickDirectory()}
+                        >
+                          选择目录
+                        </Button>
+                      </div>
+                      {activeSourceProbe && (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-3 text-sm">
+                            <label className="flex items-center gap-2">
+                              素材来源
+                              <select className="h-8 min-w-0 rounded-md border bg-background px-2" disabled={isScanning}
+                                value={activeSourceProbe.choices.some(plugin => plugin.id === sourceChoice) ? sourceChoice : activeSourceProbe.source.id}
+                                onChange={event => setSourceChoice(event.target.value)}>
+                                {activeSourceProbe.choices.map(plugin => <option key={plugin.id} value={plugin.id}>{plugin.name}</option>)}
+                              </select>
+                            </label>
+                            {activeSourceProbe.anchorChoices?.length ? (
+                              <label className="flex items-center gap-2">
+                                锚点方式
+                                <select className="h-8 min-w-0 rounded-md border bg-background px-2" disabled={isScanning}
+                                  value={activeAnchorId}
+                                  onChange={event => {
+                                    setAnchorChoice(event.target.value);
+                                    setZeroPhotoPrompt(null);
+                                  }}>
+                                  {activeSourceProbe.anchorChoices.map(plugin => (
+                                    <option key={plugin.id} value={plugin.id}>{plugin.name}</option>
+                                  ))}
+                                </select>
+                              </label>
+                            ) : null}
+                          </div>
+                          {activeSourceProbe.stats ? (
+                            <p className="text-xs text-muted-foreground">
+                              {activeSourceProbe.stats.photos} 张照片 · {activeSourceProbe.stats.lockedVideos} 段锁定 · {activeSourceProbe.stats.totalVideos} 段视频
+                            </p>
+                          ) : null}
+                        </div>
+                      )}
+                      {requiresVideoPickPreview && activeSourceProbe?.videos ? (
+                        <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                              aria-label="筛选视频文件名"
+                              value={videoFilterQuery}
+                              onChange={e => setVideoFilterQuery(e.target.value)}
+                              placeholder="筛选文件名…"
+                              className="h-8 min-w-32 flex-1"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={onlyLockedVideos ? 'default' : 'outline'}
+                              onClick={() => setOnlyLockedVideos(prev => !prev)}
+                            >
+                              仅看锁定
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setCheckedVideoPaths(activeSourceProbe.videos!.map(item => item.path))}
+                            >
+                              全选
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setCheckedVideoPaths([])}
+                            >
+                              清空
+                            </Button>
+                          </div>
+                          <div className="max-h-52 space-y-1 overflow-y-auto pr-1 text-xs">
+                            {activeSourceProbe.videos
+                              .filter(item => (!onlyLockedVideos || item.locked) && (!videoFilterQuery.trim() || item.relativePath.toLowerCase().includes(videoFilterQuery.trim().toLowerCase())))
+                              .map(item => {
+                                const checked = checkedVideoPaths.includes(item.path);
+                                return (
+                                  <label key={item.path} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-muted">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={event => {
+                                        const isChecked = event.target.checked;
+                                        setCheckedVideoPaths(prev =>
+                                          isChecked ? [...new Set([...prev, item.path])] : prev.filter(p => p !== item.path),
+                                        );
+                                      }}
+                                    />
+                                    <span className="truncate font-mono">{item.relativePath}</span>
+                                    {item.locked ? <span className="ml-auto shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">锁定</span> : null}
+                                  </label>
+                                );
+                              })}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            已选 {checkedVideoPaths.length} / {activeSourceProbe.videos.length} 段
+                          </p>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <div className="space-y-3">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isScanning || isPicking}
+                        onClick={() => void pickMediaFiles()}
+                        className="w-full"
+                      >
+                        {selectedMediaFiles.length ? `重新选择文件（已选 ${selectedMediaFiles.length} 个）` : '选择视频文件…'}
+                      </Button>
+                      {selectedMediaFiles.length ? (
+                        <ul className="max-h-40 space-y-1 overflow-y-auto rounded-md border bg-muted/20 p-2 text-xs">
+                          {selectedMediaFiles.map(filePath => (
+                            <li key={filePath} className="flex items-center justify-between gap-2">
+                              <span className="truncate font-mono">{filePath.split(/[\\/]/u).at(-1)}</span>
+                              <button
+                                type="button"
+                                className="shrink-0 text-muted-foreground hover:text-foreground"
+                                onClick={() => setSelectedMediaFiles(prev => prev.filter(p => p !== filePath))}
+                              >
+                                移除
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  )}
                   <details>
                     <summary className="text-xs text-muted-foreground">
                       时间校准
@@ -3105,6 +3401,53 @@ function DashboardContent() {
                       {cancellingImport ? '正在停止…' : '停止导入'}
                     </Button>
                   ) : null}
+                  {zeroPhotoPrompt ? (
+                    <div className="space-y-2.5 rounded-lg border bg-muted/30 p-3 text-sm">
+                      <p>未发现抓拍照片，检测到 {zeroPhotoPrompt.lockedVideos} 段锁定视频 · {zeroPhotoPrompt.totalVideos} 段视频</p>
+                      <div className="flex flex-wrap gap-2">
+                        {zeroPhotoPrompt.lockedVideos > 0 ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isScanning}
+                            onClick={() => {
+                              setAnchorChoice('builtin.anchor.locked-video');
+                              void performScan({
+                                directory: zeroPhotoPrompt.directory,
+                                timeOffsetSeconds: parseTimeOffset(timeOffsetInput),
+                                sourcePluginId: activeSourceProbe?.choices.some(plugin => plugin.id === sourceChoice) ? sourceChoice : undefined,
+                                anchorPluginId: 'builtin.anchor.locked-video',
+                              }).catch(() => undefined);
+                            }}
+                          >
+                            按锁定视频导入（{zeroPhotoPrompt.lockedVideos} 段）
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={zeroPhotoPrompt.lockedVideos > 0 ? 'outline' : 'default'}
+                          disabled={isScanning}
+                          onClick={() => {
+                            setAnchorChoice('builtin.anchor.all-videos');
+                            setZeroPhotoPrompt(null);
+                            if (zeroPhotoPrompt.totalVideos <= 30) {
+                              void performScan({
+                                directory: zeroPhotoPrompt.directory,
+                                timeOffsetSeconds: parseTimeOffset(timeOffsetInput),
+                                sourcePluginId: activeSourceProbe?.choices.some(plugin => plugin.id === sourceChoice) ? sourceChoice : undefined,
+                                anchorPluginId: 'builtin.anchor.all-videos',
+                              }).catch(() => undefined);
+                            }
+                          }}
+                        >
+                          {zeroPhotoPrompt.totalVideos > 30
+                            ? `勾选要导入的视频（共 ${zeroPhotoPrompt.totalVideos} 段）`
+                            : `导入全部视频（${zeroPhotoPrompt.totalVideos} 段）`}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
                   {error ? (
                     <p role="alert" className="text-sm text-destructive">
                       {error}
@@ -3112,10 +3455,16 @@ function DashboardContent() {
                   ) : null}
                   <Button
                     type="submit"
-                    disabled={isScanning || isPicking || !directory.trim()}
+                    disabled={
+                      isScanning ||
+                      isPicking ||
+                      (importMode === 'directory'
+                        ? !directory.trim() || (requiresVideoPickPreview && checkedVideoPaths.length === 0)
+                        : selectedMediaFiles.length === 0)
+                    }
                     className="w-full"
                   >
-                    {isScanning ? '正在导入…' : '确认导入'}
+                    {isScanning ? '正在导入…' : importMode === 'files' && selectedMediaFiles.length ? `确认导入（${selectedMediaFiles.length} 个文件）` : '确认导入'}
                   </Button>
                 </form>
                 {result?.clockVideos?.length ? (
@@ -3190,6 +3539,23 @@ function DashboardContent() {
                       <p className="text-xs text-muted-foreground">已载入 {violationCatalog.entries.length} 条违章代码与自定义映射</p>
                     </div>
                     <ViolationCatalogManager catalog={violationCatalog} />
+                  </section>
+                  <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
+                    <div>
+                      <h2 className="text-sm font-semibold">初始化引导</h2>
+                      <p className="text-xs text-muted-foreground">
+                        {onboardingSettings.region === 'shenzhen' ? '深圳' : '全国通用'}
+                        {onboardingSettings.platePrefix ? ` · ${onboardingSettings.platePrefix}` : ''}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setOnboardingOpen(true)}
+                    >
+                      重新配置引导
+                    </Button>
                   </section>
                   <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
                     <label htmlFor="app-locale-select" className="text-sm font-semibold">界面语言</label>
@@ -3286,9 +3652,12 @@ function DashboardContent() {
                 onDetailChange={open => {setHistoryDetailOpen(open); if (!open) setTaskDetail(null);}}
                 onTasks={() => showTasks()}
                 onImport={() => {
+                  setImportMode('directory');
+                  setZeroPhotoPrompt(null);
                   setImportOpen(true);
                   setError(null);
                 }}
+                onImportFiles={mygo && window.evidenceDesktop?.chooseMediaFiles ? () => void pickMediaFiles() : undefined}
                 onReview={(event, intent, queue, mode) => {
                   setQueueMode(mode ?? 'review');
                   historyQueue.current = queue ?? [];
@@ -3300,6 +3669,25 @@ function DashboardContent() {
           </section>
         </div>
       </div>
+      <OnboardingWizard
+        open={onboardingOpen}
+        locale={resolvedLocale}
+        initialSettings={onboardingSettings}
+        canChooseFiles={Boolean(mygo && window.evidenceDesktop?.chooseMediaFiles)}
+        onOpenChange={setOnboardingOpen}
+        onComplete={(nextSettings, nextAction) => {
+          setOnboardingSettings(nextSettings);
+          setAnchorChoice(nextSettings.anchorPluginId);
+          if (nextAction === 'files') {
+            void pickMediaFiles();
+          } else if (nextAction === 'directory') {
+            setImportMode('directory');
+            setZeroPhotoPrompt(null);
+            setImportOpen(true);
+            setError(null);
+          }
+        }}
+      />
       {selectedMatch ? (
         <section
           aria-label="事件研判"

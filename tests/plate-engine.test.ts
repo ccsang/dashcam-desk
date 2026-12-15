@@ -37,9 +37,11 @@ void test('both OCR engines normalize only mainland plate serials and preserve i
  }
 });
 
-void test('inferred local plates normalize serial O while keeping the prefix uncertainty explicit',()=>{
+void test('inferred local plates only apply when explicit defaultRegionPrefix is configured and never hardcode 粤B',()=>{
  const text='Ｂ·Ｏ１２３４';
- const [candidate]=plateCandidates([{path:'source',observations:[{text,confidence:.95,box:{x:.2,y:.3,width:.1,height:.03}}]}],new Map([['source',2]]),new Map());
+ const withoutPrefix=plateCandidates([{path:'source',observations:[{text,confidence:.95,box:{x:.2,y:.3,width:.1,height:.03}}]}],new Map([['source',2]]),new Map());
+ assert.equal(withoutPrefix.length,0);
+ const [candidate]=plateCandidates([{path:'source',observations:[{text,confidence:.95,box:{x:.2,y:.3,width:.1,height:.03}}]}],new Map([['source',2]]),new Map(),'粤B');
  assert.equal(candidate.text,'粤B·01234');assert.equal(candidate.rawText,text);
  assert.equal(candidate.inferredPrefix,true);assert.equal(candidate.confidence,.95*.65);
 });

@@ -351,6 +351,7 @@ export function CaseLibrary({
   refreshKey,
   onReview,
   onImport,
+  onImportFiles,
   onDetailChange,
   initialDetail,
   initialExportId,
@@ -369,6 +370,7 @@ export function CaseLibrary({
     mode?: 'review' | 'browse',
   ) => void;
   onImport: () => void;
+  onImportFiles?: () => void;
   onDetailChange?: (open: boolean) => void;
   initialDetail?: CaseHistoryDetail;
   initialExportId?: string;
@@ -1891,9 +1893,16 @@ export function CaseLibrary({
               ? '没有匹配的案件'
               : '还没有案件，导入素材开始研判。'}
           </p>
-          <Button variant="outline" onClick={onImport}>
-            导入素材
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {onImportFiles ? (
+              <Button onClick={onImportFiles}>
+                选择视频文件
+              </Button>
+            ) : null}
+            <Button variant={onImportFiles ? 'outline' : 'default'} onClick={onImport}>
+              导入素材目录
+            </Button>
+          </div>
         </div>
       ) : null}
       <div className="mygo-library-footer flex items-center justify-between text-xs text-muted-foreground">
