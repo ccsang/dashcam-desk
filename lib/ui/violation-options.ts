@@ -120,17 +120,91 @@ function toReferenceDetail(
 }
 
 const referenceMap: Record<string, ViolationReferenceDetail> = {};
+const behaviorNameMap: Record<string, string> = {};
 for (const record of gxViolationCodes) {
   const detail = toReferenceDetail(record);
   referenceMap[record.id] = detail;
   if (!(record.code in referenceMap)) referenceMap[record.code] = detail;
+  const alias = violationSearchAliases[record.code]?.[0]?.trim();
+  const behavior = record.behavior.trim();
+  if (alias && behavior && !(behavior in behaviorNameMap)) {
+    behaviorNameMap[behavior] = alias;
+  }
 }
 for (const record of gdViolationCodes) {
   const detail = toReferenceDetail(record);
   referenceMap[record.id] = detail;
   referenceMap[record.code] = detail;
+  const alias = violationSearchAliases[record.code]?.[0]?.trim();
+  const behavior = record.behavior.trim();
+  if (alias && behavior) {
+    behaviorNameMap[behavior] = alias;
+  }
 }
 
 export const violationReferenceDetails: Readonly<
   Record<string, ViolationReferenceDetail>
 > = referenceMap;
+
+export const behaviorNameToShortName: Readonly<Record<string, string>> =
+  behaviorNameMap;
+
+const MAX_AUTO_SHORT_LEN = 14;
+
+/** Resolve a concise display label for a violation without mutating the underlying legal behavior name. */
+export function violationShortName(input: {
+  code?: string;
+  name: string;
+  aliases?: readonly string[];
+}): string {
+  const customAlias = input.aliases?.[0]?.trim();
+  if (customAlias) return customAlias;
+  const normalizedCode = input.code?.trim().toUpperCase();
+  if (normalizedCode) {
+    const byCode = violationSearchAliases[normalizedCode]?.[0]?.trim();
+    if (byCode) return byCode;
+  }
+  const trimmedName = input.name.trim();
+  if (!trimmedName) return '';
+  const byBehavior = behaviorNameToShortName[trimmedName];
+  if (byBehavior) return byBehavior;
+
+  if (
+    [...trimmedName].length <= MAX_AUTO_SHORT_LEN &&
+    !/[（()）]/u.test(trimmedName)
+  ) {
+    return trimmedName;
+  }
+
+  let concise = trimmedName
+    .replace(/（[^）]*）/gu, '')
+    .replace(/\([^)]*\)/gu, '')
+    .trim();
+  concise = concise
+    .replace(
+      /^(?:驾驶机动车|机动车)(?:在高速公路、城市快速干道|在高速公路|在城市快速干道|在高速公路上|在城市快速路上|在道路上|在人行横道|在交叉路口)?/u,
+      '',
+    )
+    .trim();
+  concise = concise.replace(/的$/u, '').trim();
+  if (!concise) concise = trimmedName;
+
+  const chars = [...concise];
+  if (chars.length <= MAX_AUTO_SHORT_LEN) return concise;
+  return `${chars.slice(0, MAX_AUTO_SHORT_LEN - 1).join('')}…`;
+}
+
+/** Format combobox candidate label with short alias first and full legal wording preserved for exact lookup. */
+export function violationChoiceLabel(entry: {
+  code: string;
+  name: string;
+  aliases?: readonly string[];
+}): string {
+  const code = entry.code.trim();
+  const name = entry.name.trim();
+  const short = violationShortName(entry);
+  if (short && short !== name) {
+    return `${code ? `${code} · ` : ''}${short} — ${name}`;
+  }
+  return code ? `${code} · ${name}` : name;
+}

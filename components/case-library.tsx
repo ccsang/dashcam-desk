@@ -1,5 +1,6 @@
 'use client';
 import { pluginAttribution } from '../lib/plugins/plugin-attribution';
+import { violationShortName } from '../lib/ui/violation-options';
 import {requestBackgroundExport} from '../lib/export/background-client';
 import {usageIdentity, logUsage, featureUsed, measuredWorkflow} from '../lib/telemetry/client';
 import {
@@ -235,7 +236,7 @@ export function ExportHistoryItem({
           归档材料已清理，案件信息与举报回执保留。
         </p>
         <p className="text-sm">
-          {time(record.eventTime)} · {record.violationType || '未填写行为'}
+          {time(record.eventTime)} · {record.violationType ? violationShortName({ name: record.violationType }) : '未填写行为'}
         </p>
         <p className="text-sm text-muted-foreground">
           {record.road} {record.nearbyIntersection}
@@ -1670,7 +1671,7 @@ export function CaseLibrary({
                           className="mygo-case-cell-primary"
                           title={row.violationType}
                         >
-                          {row.violationType}
+                          {violationShortName({ name: row.violationType })}
                         </span>
                       ) : (
                         <span className="mygo-case-empty" aria-label="无举报行为">
@@ -1836,8 +1837,11 @@ export function CaseLibrary({
                       {row.nearbyIntersection}
                     </p>
                   </TableCell>
-                  <TableCell className="max-w-44 whitespace-normal text-sm">
-                    {row.violationType || '—'}
+                  <TableCell
+                    className="max-w-44 whitespace-normal text-sm"
+                    title={row.violationType || undefined}
+                  >
+                    {row.violationType ? violationShortName({ name: row.violationType }) : '—'}
                   </TableCell>
                   <TableCell>
                     <CaseStateBadge state={row.workflowState} />

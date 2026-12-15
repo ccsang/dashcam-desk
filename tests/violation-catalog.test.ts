@@ -15,8 +15,10 @@ import {
   serializeViolationCatalog,
 } from '../lib/review/violation-catalog.ts';
 import {
+  violationChoiceLabel,
   violationCodeDatasets,
   violationReferenceDetails,
+  violationShortName,
 } from '../lib/ui/violation-options.ts';
 
 void test('order behavior choices by recently submitted cases and the behavior of the submitted version', () => {
@@ -201,4 +203,51 @@ void test('custom violation mappings survive restart, are exact and never guess 
     index?.close();
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+void test('violationShortName and violationChoiceLabel condense long legal descriptions for display', () => {
+  assert.equal(
+    violationShortName({
+      code: '86371',
+      name: '驾驶机动车在高速公路、城市快速干道非紧急情况占用应急车道行驶的（属行驶情形的，一年内有《深圳经济特区道路交通安全违法行为处罚条例》第二十一条第一款、第二款所列违法行为两次以下的，含两次）',
+    }),
+    '占用应急车道',
+  );
+  assert.equal(
+    violationShortName({
+      code: '',
+      name: '驾驶机动车变更车道、转弯、靠路边临时停车前不按规定使用转向灯的',
+    }),
+    '变道不打灯',
+  );
+  assert.equal(
+    violationShortName({
+      code: 'custom1',
+      name: '短自定义行为',
+      aliases: ['常用简称'],
+    }),
+    '常用简称',
+  );
+  assert.equal(
+    violationShortName({
+      code: '',
+      name: '驾驶机动车在城市道路上逆向行驶并且在路口违法掉头影响直行车辆通行的行为',
+    }),
+    '在城市道路上逆向行驶并且在…',
+  );
+  assert.equal(
+    violationShortName({ code: '', name: '压实线' }),
+    '压实线',
+  );
+  assert.equal(
+    violationChoiceLabel({
+      code: '81001',
+      name: '驾驶机动车变更车道、转弯、靠路边临时停车前不按规定使用转向灯的',
+    }),
+    '81001 · 变道不打灯 — 驾驶机动车变更车道、转弯、靠路边临时停车前不按规定使用转向灯的',
+  );
+  assert.equal(
+    violationChoiceLabel({ code: '', name: '压实线' }),
+    '压实线',
+  );
 });

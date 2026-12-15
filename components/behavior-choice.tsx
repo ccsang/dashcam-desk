@@ -7,8 +7,10 @@ import {
 } from '../lib/review/violation-catalog';
 import {
   officialViolationSource,
+  violationChoiceLabel,
   violationReferenceDetails,
   violationSearchAliases,
+  violationShortName,
 } from '../lib/ui/violation-options';
 import { Button } from './ui/button';
 import { EditableChoice } from './editable-choice';
@@ -53,7 +55,7 @@ export function BehaviorChoice({
     [catalog.ranked],
   );
   const options = React.useMemo(
-    () => entries.map(violationLabel),
+    () => entries.map(violationChoiceLabel),
     [entries],
   );
   const searchTerms = React.useMemo(
@@ -91,7 +93,7 @@ export function BehaviorChoice({
           }
           const entry =
             method === 'candidate' &&
-            entries.find((item) => violationLabel(item) === value);
+            entries.find((item) => violationChoiceLabel(item) === value);
           if (entry) onSelect(entry, 'select');
           else onType(value);
         }}
@@ -99,19 +101,22 @@ export function BehaviorChoice({
       {compact && common.length > 0 && (
         <fieldset className="flex min-w-0 max-w-full flex-wrap gap-1.5 pt-0.5">
           <legend className="sr-only">常用举报行为</legend>
-          {common.map(({ entry }) => (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              key={entry.id}
-              title={entry.name}
-              className="h-auto max-w-full shrink whitespace-normal break-words py-1 text-left leading-snug"
-              onClick={() => onSelect(entry, 'popular')}
-            >
-              {entry.name}
-            </Button>
-          ))}
+          {common.map(({ entry }) => {
+            const selected = (code && entry.code === code) || entry.name === name;
+            return (
+              <Button
+                type="button"
+                size="sm"
+                variant={selected ? 'default' : 'outline'}
+                key={entry.id}
+                title={entry.code ? `${entry.code} · ${entry.name}` : entry.name}
+                className="h-auto max-w-full shrink whitespace-normal py-1 text-left leading-snug"
+                onClick={() => onSelect(entry, 'popular')}
+              >
+                {violationShortName(entry)}
+              </Button>
+            );
+          })}
         </fieldset>
       )}
       {compact ? (
