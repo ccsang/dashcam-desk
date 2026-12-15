@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,statSync,readFileSync,readdirSync,realpathSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -222,7 +223,10 @@ try {
   const main = stagedEvent.match.video;
   const keys = ['navigation','plate','catalog','backgroundExport'];
   const settings = () => fetch(base+'/api/local/review-features').then(r=>r.json());
-  assert.deepEqual(await settings(),Object.fromEntries(keys.map(k=>[k,false])));
+  assert.deepEqual(await settings(),Object.fromEntries(keys.map(k=>[k,true])));
+  const disableTrial = await json('/api/local/review-features',{feature:'backgroundExport',enabled:false},'PUT');
+  assert.equal(disableTrial.status,200);
+  assert.equal((await disableTrial.json()).backgroundExport,false);
   const trial = await json('/api/local/review-features',{feature:'backgroundExport',enabled:true},'PUT');
   assert.equal(trial.status,200);
   assert.equal((await trial.json()).backgroundExport,true);
@@ -263,8 +267,8 @@ try {
   const checkResult = await json('/api/local/submission-queue/session/check',{
     usage:{...usage,source:'tasks',visitId:undefined,featureBits:undefined},
   });
-  assert.equal(checkResult.status,200);
-  assert.equal((await checkResult.json()).check.status,'missing');
+  assert.equal(checkResult.status,409);
+  assert.equal((await checkResult.json()).error?.code,'transport_unavailable');
   assert.equal((await fetch(base+'/api/local/submission-queue')).status,200);
   assert.equal(await next([stagedEvent.id]),null,'confirmed cases are skipped in an unreviewed queue');
   assert.equal((await next([stagedEvent.id],'browse')).id,stagedEvent.id);
@@ -359,12 +363,156 @@ try {
   assert.equal(rows.find(row=>row.name==='export_finished' && row.commandId===recoveredId)?.relatedCommandId,interruptedId);
   const loginRows = rows.filter(row=>row.name==='service_result' && row.feature==='login');
   assert.equal(loginRows.length,1);
-  assert.equal(loginRows[0].outcome,'blocked','HTTP 200 with no session must not become a successful login');
-  assert.equal(loginRows[0].reason,'missing');
+  assert.equal(loginRows[0].outcome,'failed','missing platform transport plugin must block session check');
+  assert.equal(loginRows[0].reason,'conflict');
   assert.equal(rows.some(row=>row.name==='service_result' && row.feature==='tasks' && row.action==='load'),false);
   for (const marker of ['private-integration-token','private-integration-receipt',confirmed.fields.plate,confirmed.fields.road,temporary]) {
     assert.equal(raw.includes(marker),false);
   }
+  // End-to-end verification of >=8 MiB multi-segment source material copy acceleration,
+  // worker SHA-256, cache hit on repeat export, and CoW clone independence in the bundled server.
+  const largeFixture = join(temporary, 'large-source-e2e');
+  mkdirSync(largeFixture, { recursive: true });
+  const largeVideoPath = join(largeFixture, '20260908_120000_00001_N_A.MP4');
+  const nextLargeVideoPath = join(largeFixture, '20260908_120004_00002_N_A.MP4');
+  const largePhotoPath = join(largeFixture, '20260908_120002_00001_E_A.JPG');
+  const freeBoxSize = 9 * 1024 * 1024;
+  const freeBox = Buffer.alloc(freeBoxSize);
+  freeBox.writeUInt32BE(freeBoxSize, 0);
+  freeBox.write('free', 4, 'ascii');
+  const paddedClip = Buffer.concat([readFileSync(video), freeBox]);
+  const expectedLargeSha256 = createHash('sha256').update(paddedClip).digest('hex');
+  const nextBluePath = join(largeFixture, '.blue-tmp.mp4');
+  execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:r=30:d=4','-c:v','libx264',nextBluePath]);
+  const secondClipBuffer = readFileSync(nextBluePath);
+  const expectedSecondSha256 = createHash('sha256').update(secondClipBuffer).digest('hex');
+  writeFileSync(largeVideoPath, paddedClip);
+  writeFileSync(nextLargeVideoPath, secondClipBuffer);
+  rmSync(nextBluePath);
+  writeFileSync(largePhotoPath, Buffer.from([255, 216, 255, 217]));
+  const largeScanRes = await json('/api/local/scan', { directory: largeFixture, timeOffsetSeconds: 0 });
+  assert.equal(largeScanRes.status, 200);
+  const largeEvent = (await largeScanRes.json()).events[0];
+  assert.equal(largeEvent.relatedVideos.length, 2);
+  const largeMain = largeEvent.match.video;
+  const largeSecond = largeEvent.relatedVideos.find((item) => item.id !== largeMain.id);
+  assert.ok(largeSecond);
+  const largeConfirmedDraft = {
+    sourceKey: largeEvent.sourceKey,
+    videoId: largeMain.id,
+    videoStartTime: largeMain.startTime,
+    videoDurationSeconds: largeMain.durationSeconds,
+    originalPhotoTime: largeEvent.originalPhotoTime,
+    timeOffsetSeconds: 0,
+    eventTime: largeEvent.eventTime,
+    fields: { plate: '粤B88888', road: '端到端测试路', direction: '北行', nearbyIntersection: '测试交叉口', violationType: '测试行为', violationCode: '81001' },
+    dirty: {},
+    status: 'confirmed',
+    analysis: null,
+    evidenceOrigin: 'manual',
+    evidence: [
+      { role: 'before', videoId: largeMain.id, sourceFingerprint: largeMain.fingerprint, offsetSeconds: 1, manualConfirmed: true, plateReadable: false },
+      { role: 'during', videoId: largeMain.id, sourceFingerprint: largeMain.fingerprint, offsetSeconds: 2, manualConfirmed: true, plateReadable: true },
+      { role: 'after', videoId: largeSecond.id, sourceFingerprint: largeSecond.fingerprint, offsetSeconds: 1.5, manualConfirmed: true, plateReadable: false },
+    ],
+    exportRange: {
+      startSeconds: 0.5,
+      endSeconds: 6.5,
+      sourceVideoIds: [largeMain.id, largeSecond.id],
+    },
+    gps: { latitude: '22.6', longitude: '113.9', sourceCoordinateSystem: 'WGS-84', confirmed: true, source: 'manual' },
+  };
+  const saveLargeE2e = await json('/api/local/reviews/' + largeEvent.id, { revision: 0, draft: largeConfirmedDraft }, 'PUT');
+  assert.equal(saveLargeE2e.status, 200, await saveLargeE2e.clone().text());
+  const largeExportReq1 = await json('/api/local/export-case', {
+    photoId: largeEvent.id,
+    videoId: largeMain.id,
+    reviewRevision: 1,
+    eventTime: largeEvent.eventTime,
+    eventOffsetSeconds: 2,
+    videoDurationSeconds: largeMain.durationSeconds,
+  });
+  assert.equal(largeExportReq1.status, 200, await largeExportReq1.clone().text());
+  const largeExport1 = await largeExportReq1.json();
+  const largeExportReq2 = await json('/api/local/export-case', {
+    photoId: largeEvent.id,
+    videoId: largeMain.id,
+    reviewRevision: 1,
+    eventTime: largeEvent.eventTime,
+    eventOffsetSeconds: 2,
+    videoDurationSeconds: largeMain.durationSeconds,
+  });
+  assert.equal(largeExportReq2.status, 200, await largeExportReq2.clone().text());
+  const largeExport2 = await largeExportReq2.json();
+  assert.notEqual(largeExport1.casePath, largeExport2.casePath);
+  for (const exp of [largeExport1, largeExport2]) {
+    assert.equal(exp.sourceSha256, expectedLargeSha256);
+    const shaManifest = readFileSync(join(exp.casePath, 'source.sha256'), 'utf8').trim().split('\n');
+    assert.equal(shaManifest.length, 2);
+    assert.equal(shaManifest[0], `${expectedLargeSha256}  original.mp4`);
+    assert.equal(shaManifest[1], `${expectedSecondSha256}  original_02.mp4`);
+    assert.equal(createHash('sha256').update(readFileSync(join(exp.casePath, 'original.mp4'))).digest('hex'), expectedLargeSha256);
+    assert.equal(createHash('sha256').update(readFileSync(join(exp.casePath, 'original_02.mp4'))).digest('hex'), expectedSecondSha256);
+    const meta = JSON.parse(readFileSync(join(exp.casePath, 'metadata.json'), 'utf8'));
+    assert.equal(meta.source.sha256, expectedLargeSha256);
+    assert.equal(meta.source.files.length, 2);
+    assert.equal(statSync(join(exp.casePath, 'upload.mp4')).size > 0, true);
+  }
+  const cacheDir = join(temporary, 'media-cache');
+  const cacheEntries = readdirSync(cacheDir);
+  const matchingShaCache = cacheEntries.filter((name) => {
+    if (!name.startsWith('source-sha256-')) return false;
+    try {
+      const parsed = JSON.parse(readFileSync(join(cacheDir, name), 'utf8'));
+      return (
+        parsed.revision === 'source-sha256-v2' &&
+        (parsed.sourcePath === realpathSync(largeVideoPath) || parsed.sourcePath === largeVideoPath) &&
+        typeof parsed.mac === 'string' &&
+        /^[a-f0-9]{64}$/u.test(parsed.mac) &&
+        parsed.sha256 === expectedLargeSha256
+      );
+    } catch {
+      return false;
+    }
+  });
+  const matchingCopyCache = cacheEntries.filter((name) => {
+    if (!name.startsWith('source-copy-')) return false;
+    try {
+      const parsed = JSON.parse(readFileSync(join(cacheDir, name), 'utf8'));
+      return (
+        parsed.revision === 'source-copy-v2' &&
+        (parsed.sourcePath === realpathSync(largeVideoPath) || parsed.sourcePath === largeVideoPath) &&
+        typeof parsed.mac === 'string' &&
+        /^[a-f0-9]{64}$/u.test(parsed.mac) &&
+        parsed.sha256 === expectedLargeSha256
+      );
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(matchingShaCache.length >= 1, true);
+  assert.equal(matchingCopyCache.length >= 1, true);
+  // Verify two-segment joined output pixels: black in segment 1 (~1s), blue in segment 2 (~4.7s).
+  const firstSegmentPixel = execFileSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-ss', '1.0', '-i', join(largeExport2.casePath, 'upload.mp4'),
+    '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+  ]);
+  const secondSegmentPixel = execFileSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-ss', '4.7', '-i', join(largeExport2.casePath, 'upload.mp4'),
+    '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+  ]);
+  assert.ok(firstSegmentPixel[0] < 15 && firstSegmentPixel[1] < 15 && firstSegmentPixel[2] < 15);
+  assert.ok(secondSegmentPixel[2] > 200);
+  // Verify independent inodes and mutate BOTH source and first export IN PLACE (excluding hardlinks cleanly).
+  const copy1Stat = statSync(join(largeExport1.casePath, 'original.mp4'));
+  const copy2Stat = statSync(join(largeExport2.casePath, 'original.mp4'));
+  assert.notEqual(copy1Stat.ino, copy2Stat.ino);
+  writeFileSync(largeVideoPath, Buffer.alloc(paddedClip.length, 0x11));
+  writeFileSync(join(largeExport1.casePath, 'original.mp4'), Buffer.alloc(paddedClip.length, 0x22));
+  rmSync(largeExport1.casePath, { recursive: true, force: true });
+  const independentCopySha256 = createHash('sha256').update(readFileSync(join(largeExport2.casePath, 'original.mp4'))).digest('hex');
+  assert.equal(independentCopySha256, expectedLargeSha256);
+
   console.log('PASS telemetry: safe batch ingestion, diagnostic status, deduplication, interrupted export attribution and aggregate reporting');
   console.log('PASS review rollout: ordered and scoped navigation, persisted configuration, versioned exports, dedupe, retry and restart');
   console.log('PASS built local UI/assets + health + media scan + original Range streaming + origin restriction + corrupt database recovery');

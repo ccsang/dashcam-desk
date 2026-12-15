@@ -14,15 +14,18 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 
 import { exportCase } from '../lib/export/case-exporter.ts';
 import {
-  identityFromStat,
   prepareSourceMaterial,
+  readCachedSourceSha256,
+  readSourceIdentity,
   recordVerifiedSourceCopy,
   sha256File,
+  SOURCE_COPY_INDEX_REVISION,
+  SOURCE_SHA256_REVISION,
 } from '../lib/export/source-material.ts';
 import { MediaIndex } from '../lib/storage/media-index.ts';
 
@@ -53,52 +56,127 @@ function makeTempWorkspace(prefix: string): {
   };
 }
 
-void test('prepareSourceMaterial uses APFS CoW clone independently on macOS and invalidates hash cache when source changes', async () => {
+function makeSyntheticClip(filePath: string, color: string, durationSeconds = 3) {
+  execFileSync('ffmpeg', [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-f',
+    'lavfi',
+    '-i',
+    `color=c=${color}:s=320x180:r=30:d=${durationSeconds}`,
+    '-f',
+    'lavfi',
+    '-i',
+    'anullsrc=r=44100:cl=stereo',
+    '-shortest',
+    '-c:v',
+    'libx264',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    filePath,
+  ]);
+  return filePath;
+}
+
+function findCacheFileForSource(
+  cacheDir: string,
+  prefix: string,
+  sourcePath: string,
+  expectedSha256?: string,
+): string {
+  const matches = readdirSync(cacheDir).filter((name) => {
+    if (!name.startsWith(prefix)) return false;
+    try {
+      const parsed = JSON.parse(readFileSync(join(cacheDir, name), 'utf8')) as {
+        sourcePath?: string;
+        sha256?: string;
+      };
+      return (
+        parsed.sourcePath === sourcePath &&
+        (!expectedSha256 || parsed.sha256 === expectedSha256)
+      );
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(matches.length, 1, `expected 1 cache entry for ${sourcePath}, found ${matches.length}`);
+  return join(cacheDir, matches[0]);
+}
+
+void test('cow-clone protects against mid-export swap, cache tampering, and degraded copy fallback (P1-1, P1-C, P1-4)', async () => {
   const ws = makeTempWorkspace('dashcam-source-cow-');
   try {
     const src = join(ws.root, 'src.mp4');
     const clone1 = join(ws.root, 'clone1.mp4');
     const clone2 = join(ws.root, 'clone2.mp4');
-    const payload = Buffer.alloc(1024 * 128, 0x3a);
-    payload.write('dashcam-v1', 0);
-    writeFileSync(src, payload);
-    const expectedHash = sha256Hex(payload);
+    const payloadA = Buffer.alloc(1024 * 128, 0x3a);
+    payloadA.write('dashcam-v1', 0);
+    writeFileSync(src, payloadA);
+    const hashA = sha256Hex(payloadA);
 
     const first = await prepareSourceMaterial(src, clone1);
-    await first.verifyPromise;
+    await first.verify();
     if (process.platform === 'darwin') {
       assert.equal(first.strategy, 'cow-clone');
     }
-    assert.equal(first.sha256, expectedHash);
-    assert.deepEqual(readFileSync(clone1), payload);
+    assert.equal(first.sha256, hashA);
 
-    // Deleting source or modifying source must not corrupt the CoW clone,
-    // and changing the source must invalidate the cached SHA-256.
-    const nextPayload = Buffer.from(payload);
-    nextPayload.write('dashcam-v2', 0);
-    writeFileSync(src, nextPayload);
-    utimesSync(src, new Date(Date.now() + 2000), new Date(Date.now() + 2000));
-    const updatedHash = sha256Hex(nextPayload);
+    // P1-1: Mutate source after cloning -> prepareSourceMaterial rejects cleanly without poisoning B's cache.
+    const payloadB = Buffer.from(payloadA);
+    payloadB.write('dashcam-v2', 0);
+    const hashB = sha256Hex(payloadB);
+    await assert.rejects(
+      prepareSourceMaterial(src, clone2, {
+        onAfterCopy: () => {
+          writeFileSync(src, payloadB);
+          utimesSync(src, new Date(Date.now() + 2000), new Date(Date.now() + 2000));
+        },
+      }),
+      /Source changed after scanning/,
+    );
 
-    const second = await prepareSourceMaterial(src, clone2);
-    await second.verifyPromise;
-    assert.equal(second.sha256, updatedHash);
-    assert.notEqual(second.sha256, expectedHash);
-    assert.deepEqual(readFileSync(clone1), payload);
+    const cloneB = await prepareSourceMaterial(src, join(ws.root, 'clone-b.mp4'));
+    await cloneB.verify();
+    assert.equal(cloneB.sha256, hashB);
+    assert.notEqual(cloneB.sha256, hashA);
 
-    rmSync(src);
-    assert.deepEqual(readFileSync(clone2), nextPayload);
+    // P1-C (1): Tampering sha256 cache JSON with a valid-looking wrong 64-char hex digest must fail MAC check.
+    const shaCacheFile = findCacheFileForSource(ws.cacheDir, 'source-sha256-', src, hashB);
+    const parsedSha = JSON.parse(readFileSync(shaCacheFile, 'utf8')) as {
+      sha256: string;
+    };
+    parsedSha.sha256 = hashA; // valid 64-hex digest from payloadA instead of payloadB
+    writeFileSync(shaCacheFile, JSON.stringify(parsedSha));
+    assert.equal(
+      await readCachedSourceSha256(src, await readSourceIdentity(src)),
+      null,
+    );
+
+    // P1-C (2): cow-clone independently verifies destination vs source in verify() so even a degraded
+    // or tampered clone digest is rejected instead of releasing a wrong digest.
+    const corruptedClone = await prepareSourceMaterial(src, join(ws.root, 'clone-b2.mp4'), {
+      onVerifyCopy: async () => hashA,
+    });
+    await assert.rejects(corruptedClone.verify(), /原片复制校验失败/);
+
+    // Deleting / overwriting source in-place leaves existing CoW clone untouched.
+    writeFileSync(src, Buffer.alloc(payloadA.length, 0x7f));
+    assert.deepEqual(readFileSync(clone1), payloadA);
   } finally {
     ws.cleanup();
   }
 });
 
-void test('stream-copy fallback handles >9MB multi-chunk double-buffering, worker SHA-256, and rejects mismatched read-back', async () => {
+void test('stream-copy fallback enforces strict worker hashing, length checks, and read-back verification (P1-4, P2-3)', async () => {
   const ws = makeTempWorkspace('dashcam-source-stream-');
   try {
     const src = join(ws.root, 'large-src.mp4');
     const dst = join(ws.root, 'large-dst.mp4');
-    // 9.5 MiB spans two 4 MiB chunks + tail chunk and triggers worker-thread SHA-256 (>= 8 MiB).
+    // 9.5 MiB spans multiple 4 MiB chunks and exercises strict Worker hashing (>= 8 MiB).
     const payload = Buffer.alloc(9 * 1024 * 1024 + 512 * 1024);
     for (let i = 0; i < payload.length; i += 4096) {
       payload.writeUInt32BE(i >>> 0, i);
@@ -106,147 +184,160 @@ void test('stream-copy fallback handles >9MB multi-chunk double-buffering, worke
     writeFileSync(src, payload);
     const expectedHash = sha256Hex(payload);
 
-    const prepared = await prepareSourceMaterial(src, dst, {
-      disableClone: true,
-      disableCopyReuse: true,
-    });
-    assert.equal(prepared.strategy, 'stream-copy');
-    assert.equal(prepared.sha256, expectedHash);
-    await prepared.verifyPromise;
-    assert.deepEqual(readFileSync(dst), payload);
-    assert.equal(await sha256File(dst, { forceWorker: true }), expectedHash);
+    assert.equal(await sha256File(src, { forceWorker: true, strictWorker: true }), expectedHash);
 
-    const corruptedDst = join(ws.root, 'corrupted-dst.mp4');
-    const bad = await prepareSourceMaterial(src, corruptedDst, {
+    // P1-4: probeCloneSupport => false disables cow-clone and forces stream-copy + read-back verification.
+    let verifiedCount = 0;
+    const forcedFallback = await prepareSourceMaterial(src, dst, {
+      probeCloneSupport: async () => false,
+      disableCopyReuse: true,
+      onVerifyCopy: async (copyPath) => {
+        verifiedCount++;
+        return sha256File(copyPath, { forceWorker: true, strictWorker: true });
+      },
+    });
+    assert.equal(forcedFallback.strategy, 'stream-copy');
+    assert.equal(forcedFallback.sha256, expectedHash);
+    await forcedFallback.verify();
+    assert.equal(verifiedCount, 1);
+    assert.deepEqual(readFileSync(dst), payload);
+
+    // Verification mismatch rejects.
+    const bad = await prepareSourceMaterial(src, join(ws.root, 'bad-dst.mp4'), {
       disableClone: true,
       disableCopyReuse: true,
       disableHashCache: true,
       onVerifyCopy: async () => '0'.repeat(64),
     });
-    await assert.rejects(bad.verifyPromise, /原片复制校验失败/);
+    await assert.rejects(bad.verify(), /原片复制校验失败/);
 
-    // Simulate post-write corruption on disk before verification runs.
-    const tamperedDst = join(ws.root, 'tampered-dst.mp4');
+    // Copy truncated/replaced in-place before verify() rejects via copyIdentity check.
     const smallSrc = join(ws.root, 'small.mp4');
     writeFileSync(smallSrc, Buffer.from('verified-source-content'));
-    const delayed = await prepareSourceMaterial(smallSrc, tamperedDst, {
+    const tampered = await prepareSourceMaterial(smallSrc, join(ws.root, 'tampered-dst.mp4'), {
       disableClone: true,
       disableCopyReuse: true,
       disableHashCache: true,
       onVerifyCopy: async (copyPath) => {
-        writeFileSync(copyPath, Buffer.from('tampered-copy-content!!'));
-        return sha256File(copyPath);
+        const digest = await sha256File(copyPath);
+        writeFileSync(copyPath, Buffer.from('same-length-tampered!!1'));
+        return digest;
       },
     });
-    await assert.rejects(delayed.verifyPromise, /原片复制校验失败/);
+    await assert.rejects(tampered.verify(), /原片复制校验失败/);
   } finally {
     ws.cleanup();
   }
 });
 
-void test('verified copy reuse accelerates subsequent exports and falls back safely when reused copy is deleted or tampered', async () => {
+void test('verified copy reuse blocks single-field tampering, validates reused-clone, and falls back on verify error (P1-2, P2-A)', async () => {
   const ws = makeTempWorkspace('dashcam-source-reuse-');
   try {
-    const src = join(ws.root, 'sd-src.mp4');
-    const firstCopy = join(ws.root, 'first-ssd-copy.mp4');
-    const payload = Buffer.from('dashcam-sd-card-segment-payload-1234567890');
-    writeFileSync(src, payload);
-    const expectedHash = sha256Hex(payload);
+    const srcA = join(ws.root, 'sd-src-a.mp4');
+    const srcB = join(ws.root, 'sd-src-b.mp4');
+    const copyA = join(ws.root, 'ssd-copy-a.mp4');
+    const copyB = join(ws.root, 'ssd-copy-b.mp4');
+    const payloadA = Buffer.from('dashcam-sd-segment-AAAA-1234567890');
+    const payloadB = Buffer.from('dashcam-sd-segment-BBBB-1234567890');
+    writeFileSync(srcA, payloadA);
+    writeFileSync(srcB, payloadB);
+    const hashA = sha256Hex(payloadA);
+    const hashB = sha256Hex(payloadB);
 
-    const initial = await prepareSourceMaterial(src, firstCopy, {
+    const initA = await prepareSourceMaterial(srcA, copyA, {
       disableClone: true,
       disableCopyReuse: true,
     });
-    await initial.verifyPromise;
-    await recordVerifiedSourceCopy(src, initial.sourceIdentity, initial.sha256, firstCopy);
+    await initA.verify();
+    await recordVerifiedSourceCopy(srcA, initA.sourceIdentity, initA.sha256, copyA, initA.copyIdentity);
 
-    const reusedCopyDst = join(ws.root, 'reused-copy.mp4');
-    const reusedCopy = await prepareSourceMaterial(src, reusedCopyDst, {
+    const initB = await prepareSourceMaterial(srcB, copyB, {
       disableClone: true,
+      disableCopyReuse: true,
     });
-    assert.equal(reusedCopy.strategy, 'reused-copy');
-    assert.equal(reusedCopy.sha256, expectedHash);
-    await reusedCopy.verifyPromise;
-    assert.deepEqual(readFileSync(reusedCopyDst), payload);
+    await initB.verify();
+    await recordVerifiedSourceCopy(srcB, initB.sourceIdentity, initB.sha256, copyB, initB.copyIdentity);
 
-    const reusedCloneDst = join(ws.root, 'reused-clone.mp4');
-    const reusedClone = await prepareSourceMaterial(src, reusedCloneDst);
-    if (process.platform === 'darwin') {
-      assert.ok(reusedClone.strategy === 'cow-clone' || reusedClone.strategy === 'reused-clone');
-    }
-    assert.equal(reusedClone.sha256, expectedHash);
-    await reusedClone.verifyPromise;
+    // P1-B: recordVerifiedSourceCopy must refuse to record if expectedCopyIdentity does not match current file.
+    const copyB2 = join(ws.root, 'ssd-copy-b2.mp4');
+    writeFileSync(copyB2, Buffer.from('dashcam-sd-segment-CCCC-1234567890'));
+    await recordVerifiedSourceCopy(srcB, initB.sourceIdentity, hashB, copyB2, initB.copyIdentity);
+    const currentRecordB = JSON.parse(
+      readFileSync(findCacheFileForSource(ws.cacheDir, 'source-copy-', srcB), 'utf8'),
+    ) as { copyPath: string };
+    assert.equal(currentRecordB.copyPath, realpathSync(copyB));
 
-    // Tamper with recorded copy metadata/content -> identity mismatch -> safe fallback.
-    writeFileSync(firstCopy, Buffer.from('corrupted-reused-copy'));
-    const afterTamperDst = join(ws.root, 'after-tamper.mp4');
-    const afterTamper = await prepareSourceMaterial(src, afterTamperDst, {
-      disableClone: true,
-    });
-    assert.equal(afterTamper.strategy, 'stream-copy');
-    assert.equal(afterTamper.sha256, expectedHash);
-    await afterTamper.verifyPromise;
-    assert.deepEqual(readFileSync(afterTamperDst), payload);
-
-    // Delete recorded copy -> safe fallback.
-    await recordVerifiedSourceCopy(
-      src,
-      identityFromStat(statSync(src)),
-      expectedHash,
-      reusedCopyDst,
+    // P1-B: Tampering ONLY copyPath + copyIdentity inside A's copy index (keeping A's sourcePath/sourceIdentity/sha256)
+    // must be rejected by HMAC MAC check and safely fall back to srcA.
+    const copyIndexA = findCacheFileForSource(ws.cacheDir, 'source-copy-', srcA);
+    const copyIndexB = findCacheFileForSource(ws.cacheDir, 'source-copy-', srcB);
+    const origA = JSON.parse(readFileSync(copyIndexA, 'utf8')) as Record<string, unknown>;
+    const origB = JSON.parse(readFileSync(copyIndexB, 'utf8')) as Record<string, unknown>;
+    writeFileSync(
+      copyIndexA,
+      JSON.stringify({ ...origA, copyPath: origB.copyPath, copyIdentity: origB.copyIdentity }),
     );
-    rmSync(reusedCopyDst);
-    const afterDeleteDst = join(ws.root, 'after-delete.mp4');
-    const afterDelete = await prepareSourceMaterial(src, afterDeleteDst, {
+    const afterFieldTamper = await prepareSourceMaterial(srcA, join(ws.root, 'after-field-tamper.mp4'), {
       disableClone: true,
     });
-    assert.equal(afterDelete.strategy, 'stream-copy');
-    assert.equal(afterDelete.sha256, expectedHash);
-    await afterDelete.verifyPromise;
+    assert.equal(afterFieldTamper.strategy, 'stream-copy');
+    await afterFieldTamper.verify();
+    assert.equal(afterFieldTamper.sha256, hashA);
+    assert.deepEqual(readFileSync(join(ws.root, 'after-field-tamper.mp4')), payloadA);
+
+    // Restore valid index A and test P2-A: reused-copy deferred verify failure seamlessly falls back to path 3!
+    writeFileSync(copyIndexA, JSON.stringify(origA));
+    let verifyAttempt = 0;
+    const reusedFallback = await prepareSourceMaterial(srcA, join(ws.root, 'reused-fallback.mp4'), {
+      disableClone: true,
+      onVerifyCopy: async (copyPath) => {
+        verifyAttempt++;
+        if (verifyAttempt === 1) return '0'.repeat(64);
+        return sha256File(copyPath);
+      },
+    });
+    assert.equal(reusedFallback.strategy, 'reused-copy');
+    await reusedFallback.verify();
+    assert.equal(reusedFallback.strategy, 'stream-copy');
+    assert.equal(reusedFallback.sha256, hashA);
+    assert.deepEqual(readFileSync(join(ws.root, 'reused-fallback.mp4')), payloadA);
+
+    // Explicit reused-clone path verification (srcB non-cloneable external, copyB cloneable SSD).
+    const reusedClone = await prepareSourceMaterial(srcB, join(ws.root, 'reused-clone.mp4'), {
+      probeCloneSupport: async (sourcePath) => sourcePath === realpathSync(copyB),
+    });
+    if (process.platform === 'darwin') {
+      assert.equal(reusedClone.strategy, 'reused-clone');
+    }
+    await reusedClone.verify();
+    assert.equal(reusedClone.sha256, hashB);
+    assert.deepEqual(readFileSync(join(ws.root, 'reused-clone.mp4')), payloadB);
+
+    assert.equal(SOURCE_SHA256_REVISION, 'source-sha256-v2');
+    assert.equal(SOURCE_COPY_INDEX_REVISION, 'source-copy-v2');
   } finally {
     ws.cleanup();
   }
 });
 
-void test('exportCase preserves segment ordering, source.sha256, single-segment trim, and leaves no .building-* on failure', async () => {
+void test('exportCase enforces <=3 verify concurrency, zero active readers on abort, real overlap, monotonic progress, and pre-rename copy check (P1-A, P1-B, P1-3, P2-B)', async () => {
   const ws = makeTempWorkspace('dashcam-export-parallel-');
   const mediaRoot = join(ws.root, 'media');
   const outputRoot = join(ws.root, 'cases');
   mkdirSync(mediaRoot, { recursive: true });
   mkdirSync(outputRoot, { recursive: true });
 
-  const makeClip = (name: string, color: string) => {
-    const filePath = join(mediaRoot, name);
-    execFileSync('ffmpeg', [
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-y',
-      '-f',
-      'lavfi',
-      '-i',
-      `color=c=${color}:s=320x180:r=30:d=3`,
-      '-f',
-      'lavfi',
-      '-i',
-      'anullsrc=r=44100:cl=stereo',
-      '-shortest',
-      '-c:v',
-      'libx264',
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'aac',
-      filePath,
-    ]);
-    return filePath;
-  };
-
   const photoPath = join(mediaRoot, '20260904_120003_00002_E_A.JPG');
   writeFileSync(photoPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-  const clip1Path = makeClip('20260904_120000_00001_N_A.MP4', 'black');
-  const clip2Path = makeClip('20260904_120003_00002_E_A.MP4', 'blue');
-  const clip3Path = makeClip('20260904_120006_00003_N_A.MP4', 'red');
+  const clipPaths: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const color = i === 1 ? 'blue' : 'black';
+    const flag = i === 1 ? 'E' : 'N';
+    const sec = String(i * 3).padStart(2, '0');
+    clipPaths.push(
+      makeSyntheticClip(join(mediaRoot, `20260904_1200${sec}_0000${i + 1}_${flag}_A.MP4`), color, 3),
+    );
+  }
 
   const index = new MediaIndex(join(ws.root, 'index.sqlite'));
   try {
@@ -256,8 +347,8 @@ void test('exportCase preserves segment ordering, source.sha256, single-segment 
       return index.upsertMediaFile({
         path,
         rootPath: mediaRoot,
-        relativePath: path.split('/').at(-1) ?? '',
-        name: path.split('/').at(-1) ?? '',
+        relativePath: basename(path),
+        name: basename(path),
         extension: kind === 'photo' ? 'jpg' : 'mp4',
         kind,
         mimeType,
@@ -267,145 +358,247 @@ void test('exportCase preserves segment ordering, source.sha256, single-segment 
       }).file;
     };
     const photo = add(photoPath, 'photo', 'image/jpeg');
-    const clip1 = add(clip1Path, 'video', 'video/mp4');
-    const clip2 = add(clip2Path, 'video', 'video/mp4');
-    const clip3 = add(clip3Path, 'video', 'video/mp4');
-    index.setMediaMetadata(clip1.id, { capturedAt: '2026-09-04T04:00:00.000Z', durationMs: 3000 });
-    index.setMediaMetadata(clip2.id, { capturedAt: '2026-09-04T04:00:03.000Z', durationMs: 3000 });
-    index.setMediaMetadata(clip3.id, { capturedAt: '2026-09-04T04:00:06.000Z', durationMs: 3000 });
+    const clips = clipPaths.map((p, i) => {
+      const item = add(p, 'video', 'video/mp4');
+      index.setMediaMetadata(item.id, {
+        capturedAt: new Date(Date.parse('2026-09-04T04:00:00.000Z') + i * 3000).toISOString(),
+        durationMs: 3000,
+      });
+      return item;
+    });
     index.finishScan({
       scanId,
       rootPath: mediaRoot,
       status: 'complete',
-      discovered: 4,
-      inserted: 4,
+      discovered: 9,
+      inserted: 9,
       updated: 0,
       unchanged: 0,
       pruneMissing: true,
     });
 
-    // Export 3 segments with trim entirely inside clip2 (main event video).
-    const singleTrim = await exportCase(
-      index,
-      {
-        photoId: photo.id,
-        videoId: clip2.id,
-        eventTime: '2026-09-04T04:00:04.500Z',
-        eventOffsetSeconds: 1.5,
-        videoDurationSeconds: 3,
-        gps: { latitude: 22.5, longitude: 113.9 },
-        plate: '粤BTEST9',
-        evidence: [
-          {
-            role: 'before',
-            videoId: clip2.id,
-            sourceFingerprint: index.fingerprint(clip2),
-            offsetSeconds: 0.5,
-            manualConfirmed: true,
-            plateReadable: false,
-          },
-          {
-            role: 'during',
-            videoId: clip2.id,
-            sourceFingerprint: index.fingerprint(clip2),
-            offsetSeconds: 1.5,
-            manualConfirmed: true,
-            plateReadable: true,
-          },
-          {
-            role: 'after',
-            videoId: clip2.id,
-            sourceFingerprint: index.fingerprint(clip2),
-            offsetSeconds: 2.5,
-            manualConfirmed: true,
-            plateReadable: false,
-          },
-        ],
-        exportRange: {
-          startSeconds: 3.0,
-          endSeconds: 5.9,
-          sourceVideoIds: [clip1.id, clip2.id, clip3.id],
-        },
+    const threeClipInput = {
+      photoId: photo.id,
+      videoId: clips[1].id,
+      eventTime: '2026-09-04T04:00:04.500Z',
+      eventOffsetSeconds: 1.5,
+      videoDurationSeconds: 3,
+      gps: { latitude: 22.5, longitude: 113.9 },
+      plate: '粤BTEST9',
+      evidence: [
+        { role: 'before' as const, videoId: clips[1].id, sourceFingerprint: index.fingerprint(clips[1]), offsetSeconds: 0.5, manualConfirmed: true, plateReadable: false },
+        { role: 'during' as const, videoId: clips[1].id, sourceFingerprint: index.fingerprint(clips[1]), offsetSeconds: 1.5, manualConfirmed: true, plateReadable: true },
+        { role: 'after' as const, videoId: clips[1].id, sourceFingerprint: index.fingerprint(clips[1]), offsetSeconds: 2.5, manualConfirmed: true, plateReadable: false },
+      ],
+      exportRange: {
+        startSeconds: 3.0,
+        endSeconds: 5.9,
+        sourceVideoIds: [clips[0].id, clips[1].id, clips[2].id],
       },
-      { outputRoot },
-    );
+    };
 
-    assert.deepEqual(singleTrim.files, [
-      'original_01.mp4',
-      'original.mp4',
-      'original_03.mp4',
-      'upload.mp4',
-      '01_before.jpg',
-      '02_during.jpg',
-      '03_after.jpg',
-      'metadata.json',
-      '举报信息.txt',
-      'source.sha256',
-    ]);
-    const shaLines = readFileSync(join(singleTrim.casePath, 'source.sha256'), 'utf8')
-      .trim()
-      .split('\n');
-    assert.deepEqual(
-      shaLines.map((line) => line.split(/\s+/)[1]),
-      ['original_01.mp4', 'original.mp4', 'original_03.mp4'],
-    );
-    assert.equal(shaLines[0].split(/\s+/)[0], sha256Hex(readFileSync(clip1Path)));
-    assert.equal(shaLines[1].split(/\s+/)[0], sha256Hex(readFileSync(clip2Path)));
-    assert.equal(shaLines[2].split(/\s+/)[0], sha256Hex(readFileSync(clip3Path)));
+    // 1. P2-B: Deterministic real cross-volume overlap (canPrepareFast => false).
+    // Hold clip3's copy with a deferred Promise and assert encoding starts BEFORE clip3 is released!
+    let releaseClip3!: () => void;
+    const clip3Gate = new Promise<void>((resolve) => {
+      releaseClip3 = resolve;
+    });
+    let clip3Finished = false;
+    let encodeStartedBeforeClip3 = false;
+    const stages: string[] = [];
+    const overlapPromise = exportCase(index, threeClipInput, {
+      outputRoot,
+      canPrepareFast: async () => false,
+      onProgress: (stage) => {
+        stages.push(stage);
+        if (stage === '按选定范围导出并检查大小' && !clip3Finished) {
+          encodeStartedBeforeClip3 = true;
+          releaseClip3();
+        }
+      },
+      prepareSource: async (sourcePath, destinationPath, opts) => {
+        if (sourcePath === clipPaths[2]) {
+          await clip3Gate;
+          clip3Finished = true;
+        }
+        return prepareSourceMaterial(sourcePath, destinationPath, {
+          ...opts,
+          disableClone: true,
+        });
+      },
+    });
+    const overlapResult = await overlapPromise;
+    assert.equal(encodeStartedBeforeClip3, true, 'single-segment trim must overlap slow segment 3 copy');
+    assert.equal(stages[0], '校验源素材');
+    assert.equal(stages.at(-1), '保存案件清单');
+    const encodeIdx = stages.indexOf('按选定范围导出并检查大小');
+    assert.equal(stages.slice(encodeIdx).includes('准备提交视频'), false);
+    assert.equal(stages.slice(encodeIdx).includes('提取并校验证据图'), false);
 
-    // Simulate a failure during copy stage when a source disappears -> no .building-* remnants.
-    rmSync(clip3Path);
+    // 2. P1-A: 8-segment slow export with semaphore verify concurrency cap (<= 3) and 0 active reads on cleanup!
+    const eightClipInput = {
+      ...threeClipInput,
+      exportRange: {
+        startSeconds: 3.0,
+        endSeconds: 5.9,
+        sourceVideoIds: clips.map((c) => c.id),
+      },
+    };
+    let activeVerifies = 0;
+    let peakActiveVerifies = 0;
+    let verifyCount = 0;
+    let buildingSeen = false;
     await assert.rejects(
-      exportCase(
-        index,
-        {
-          photoId: photo.id,
-          videoId: clip2.id,
-          eventTime: '2026-09-04T04:00:04.500Z',
-          eventOffsetSeconds: 1.5,
-          videoDurationSeconds: 3,
-          gps: { latitude: 22.5, longitude: 113.9 },
-          plate: '粤BTEST9',
-          evidence: [
-            {
-              role: 'before',
-              videoId: clip2.id,
-              sourceFingerprint: index.fingerprint(clip2),
-              offsetSeconds: 0.5,
-              manualConfirmed: true,
-              plateReadable: false,
+      exportCase(index, eightClipInput, {
+        outputRoot,
+        canPrepareFast: async () => false,
+        prepareSource: async (sourcePath, destinationPath, opts) => {
+          if (readdirSync(outputRoot).some((n) => n.startsWith('.building-'))) {
+            buildingSeen = true;
+          }
+          const isFirstFailTarget = sourcePath === clipPaths[1];
+          return prepareSourceMaterial(sourcePath, destinationPath, {
+            ...opts,
+            disableClone: true,
+            disableCopyReuse: true,
+            disableHashCache: true,
+            onVerifyCopy: async (copyPath) => {
+              activeVerifies++;
+              verifyCount++;
+              if (activeVerifies > peakActiveVerifies) peakActiveVerifies = activeVerifies;
+              try {
+                await new Promise((r) => setTimeout(r, isFirstFailTarget ? 15 : 40));
+                if (isFirstFailTarget) return 'e'.repeat(64);
+                return await sha256File(copyPath);
+              } finally {
+                activeVerifies--;
+              }
             },
-            {
-              role: 'during',
-              videoId: clip2.id,
-              sourceFingerprint: index.fingerprint(clip2),
-              offsetSeconds: 1.5,
-              manualConfirmed: true,
-              plateReadable: true,
-            },
-            {
-              role: 'after',
-              videoId: clip2.id,
-              sourceFingerprint: index.fingerprint(clip2),
-              offsetSeconds: 2.5,
-              manualConfirmed: true,
-              plateReadable: false,
-            },
-          ],
-          exportRange: {
-            startSeconds: 3.0,
-            endSeconds: 5.5,
-            sourceVideoIds: [clip1.id, clip2.id, clip3.id],
-          },
+          });
         },
-        { outputRoot },
-      ),
+      }),
+      /原片复制校验失败/,
     );
-    assert.equal(
-      readdirSync(outputRoot).some((name) => name.startsWith('.building-')),
-      false,
+    assert.equal(buildingSeen, true);
+    assert.ok(peakActiveVerifies >= 1 && peakActiveVerifies <= 3, `peak active verifies was ${peakActiveVerifies}`);
+    assert.equal(activeVerifies, 0, 'all started verification reads must complete before cleanup/throw');
+    assert.ok(verifyCount < 8, `expected abort to prevent all 8 segments from verifying, ran ${verifyCount}`);
+    assert.equal(readdirSync(outputRoot).some((n) => n.startsWith('.building-')), false);
+
+    // 2b. P1-2 & P1-1: 5-segment staggered semaphore race + CoW dual-read failure wait.
+    // Force a queued waiter wakeup race while a 5th segment arrives, asserting strict peak <= 3.
+    let raceActive = 0;
+    let racePeak = 0;
+    const raceInput = {
+      ...threeClipInput,
+      exportRange: {
+        startSeconds: 3.0,
+        endSeconds: 5.9,
+        sourceVideoIds: clips.slice(0, 5).map((c) => c.id),
+      },
+    };
+    const raceResult = await exportCase(index, raceInput, {
+      outputRoot,
+      canPrepareFast: async () => true,
+      prepareSource: async (sourcePath, destinationPath, opts) => {
+        if (sourcePath === clipPaths[4]) {
+          // Arrive on the exact microtask turn when semaphore handoff runs.
+          await Promise.resolve();
+        }
+        return prepareSourceMaterial(sourcePath, destinationPath, {
+          ...opts,
+          onVerifyCopy: async (copyPath) => {
+            raceActive++;
+            if (raceActive > racePeak) racePeak = raceActive;
+            try {
+              await new Promise((r) => setTimeout(r, 25));
+              return await sha256File(copyPath);
+            } finally {
+              raceActive--;
+            }
+          },
+        });
+      },
+    });
+    assert.ok(racePeak >= 1 && racePeak <= 3, `FIFO semaphore peak exceeded 3: ${racePeak}`);
+    assert.equal(raceActive, 0);
+    rmSync(raceResult.casePath, { recursive: true, force: true });
+
+    // CoW dual-hash failure cleanup: if source fails first while destination verify is still in flight,
+    // verify() must still wait for the in-flight destination verify before returning/cleaning.
+    let dstVerifyRunning = false;
+    let dstVerifyFinishedBeforeReject = false;
+    const cowFailSrc = join(ws.root, 'cow-dual-fail.mp4');
+    const cowFailDst = join(ws.root, 'cow-dual-fail-out.mp4');
+    writeFileSync(cowFailSrc, readFileSync(clipPaths[0]));
+    const cowFailPrepared = await prepareSourceMaterial(cowFailSrc, cowFailDst, {
+      onVerifyCopy: async () => {
+        dstVerifyRunning = true;
+        try {
+          await new Promise((r) => setTimeout(r, 60));
+          return '0'.repeat(64);
+        } finally {
+          dstVerifyRunning = false;
+          dstVerifyFinishedBeforeReject = true;
+        }
+      },
+    });
+    // Trigger ENOENT on sourcePath while destination onVerifyCopy runs for 60ms.
+    rmSync(cowFailSrc);
+    await assert.rejects(cowFailPrepared.verify());
+    assert.equal(dstVerifyRunning, false);
+    assert.equal(dstVerifyFinishedBeforeReject, true);
+
+    // 3. P1-B: Equal-length replacement inside .building-* right before rename() must be caught and rejected!
+    await assert.rejects(
+      exportCase(index, threeClipInput, {
+        outputRoot,
+        onBeforeRename: (tempDir) => {
+          const originalCopy = join(tempDir, 'original.mp4');
+          const size = readFileSync(originalCopy).length;
+          writeFileSync(originalCopy, Buffer.alloc(size, 0x55));
+        },
+      }),
+      /原片副本在导出结束前发生异常变化/,
     );
-    assert.equal(existsSync(singleTrim.casePath), true);
+    assert.equal(readdirSync(outputRoot).some((n) => n.startsWith('.building-')), false);
+
+    // 3b. P1-B post-rename rollback: change right after rename() (or between final pre-rename stat and rename)
+    // must be caught by post-rename identity check, roll back the published directory, and throw!
+    let failedCaseDir = '';
+    await assert.rejects(
+      exportCase(index, threeClipInput, {
+        outputRoot,
+        onAfterRename: (caseDir) => {
+          failedCaseDir = caseDir;
+          const publishedOriginal = join(caseDir, 'original.mp4');
+          const size = readFileSync(publishedOriginal).length;
+          writeFileSync(publishedOriginal, Buffer.alloc(size, 0x66));
+        },
+      }),
+      /原片副本在导出结束前发生异常变化/,
+    );
+    assert.ok(failedCaseDir.length > 0);
+    assert.equal(existsSync(failedCaseDir), false, 'post-rename check failure must delete published casePath');
+    assert.equal(readdirSync(outputRoot).some((n) => n.startsWith('.building-')), false);
+
+    // 4. P1-3 / P2-B: Swap source file AFTER initialIdentities capture (inside prepareSource callback).
+    const savedClip3 = readFileSync(clipPaths[2]);
+    await assert.rejects(
+      exportCase(index, threeClipInput, {
+        outputRoot,
+        prepareSource: (sourcePath, destinationPath, opts) => {
+          if (sourcePath === clipPaths[2]) {
+            writeFileSync(clipPaths[2], readFileSync(clipPaths[0]));
+            utimesSync(clipPaths[2], new Date(Date.now() + 3000), new Date(Date.now() + 3000));
+          }
+          return prepareSourceMaterial(sourcePath, destinationPath, opts);
+        },
+      }),
+      /Source changed after scanning/,
+    );
+    writeFileSync(clipPaths[2], savedClip3);
+    assert.equal(existsSync(overlapResult.casePath), true);
   } finally {
     index.close();
     ws.cleanup();

@@ -19,8 +19,13 @@ import { exactFrame, reuseByteIdenticalTimeline } from './exact-frame.ts';
 import {
   canPrepareSourceFast,
   prepareSourceMaterial,
+  readSourceIdentity,
   recordVerifiedSourceCopy,
+  sameFileIdentity,
   sha256File,
+  writeCachedSourceSha256,
+  type FileIdentity,
+  type PrepareSourceOptions,
   type PreparedSourceMaterial,
 } from './source-material.ts';
 import { contextChain } from '../recognition/context-chain.ts';
@@ -121,6 +126,15 @@ export interface CaseExporterOptions {
   device?: SourceDevice;
   material?: PlatformMaterial;
   plugins?: CasePlugins;
+  /** Internal test hooks for deterministic failure/concurrency injection. */
+  canPrepareFast?: (sourcePath: string, destinationDir: string) => Promise<boolean>;
+  prepareSource?: (
+    sourcePath: string,
+    destinationPath: string,
+    options?: PrepareSourceOptions,
+  ) => Promise<PreparedSourceMaterial>;
+  onBeforeRename?: (temporaryPath: string) => Promise<void> | void;
+  onAfterRename?: (casePath: string) => Promise<void> | void;
 }
 
 function text(value: string | undefined, maximum = 120): string {
@@ -172,6 +186,28 @@ function run(executable: string, args: readonly string[]): Promise<void> {
 }
 
 const MAX_CONCURRENT_FAST_COPIES = 3;
+const MAX_CONCURRENT_VERIFIES = 3;
+
+function createAsyncSemaphore(limit: number) {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return {
+    async run<T>(task: () => Promise<T>): Promise<T> {
+      if (active < limit) {
+        active++;
+      } else {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+      try {
+        return await task();
+      } finally {
+        const next = waiters.shift();
+        if (next) next();
+        else active--;
+      }
+    },
+  };
+}
 
 async function runWithConcurrency<T>(
   items: readonly T[],
@@ -375,6 +411,14 @@ export async function exportCase(
   const timeZone = options.timeZone ?? 'Asia/Shanghai';
   const duringSelection = selections.find(frame => frame.role === 'during')!;
   const duringSource = sourceVideos.find(source => source.id === duringSelection.videoId)!;
+  const initialIdentities = new Map<string, FileIdentity>(
+    await Promise.all(
+      sourceVideos.map(async (source) => {
+        await trustedFile(source.file);
+        return [source.id, await readSourceIdentity(source.file.path)] as const;
+      }),
+    ),
+  );
   const duringDecoded = await exactFrame(duringSource.file.path, duringSelection.offsetSeconds, options.ffmpegPath ?? 'ffmpeg');
   const evidenceEventTime = new Date(videoTimeAt(duringSource, duringDecoded.offsetSeconds));
   const outputRoot = resolve(
@@ -392,6 +436,13 @@ export async function exportCase(
     promise.catch(() => {});
     return promise;
   };
+  let progressRank = -1;
+  const reportProgress = (rank: number, stage: string) => {
+    if (rank < progressRank) return;
+    progressRank = rank;
+    options.onProgress?.(stage);
+  };
+  const prepareSourceImpl = options.prepareSource ?? prepareSourceMaterial;
 
   try {
     const uploadPath = join(temporaryPath, 'upload.mp4');
@@ -479,20 +530,25 @@ export async function exportCase(
     }
 
     const extractEvidenceFromCopies = async () => {
+      reportProgress(1, '提取并校验证据图');
       const evidenceStarted = performance.now();
       const frameResults = await Promise.allSettled(
         offsets.map(async (frame) => {
           const framePath = join(temporaryPath, frame.file);
           const frameSource = sourceVideos.find((source) => source.id === frame.videoId)!;
-          const localCopyPath = descriptorById.get(frame.videoId)?.originalPath ?? frameSource.file.path;
-          const decoded =
-            frame.role === 'during'
-              ? duringDecoded
-              : await exactFrame(
-                  localCopyPath,
-                  frame.offset,
-                  options.ffmpegPath ?? 'ffmpeg',
-                );
+          const localCopyPath = descriptorById.get(frame.videoId)!.originalPath;
+          const decoded = await exactFrame(
+            localCopyPath,
+            frame.offset,
+            options.ffmpegPath ?? 'ffmpeg',
+          );
+          if (
+            frame.role === 'during' &&
+            (decoded.frameIndex !== duringDecoded.frameIndex ||
+              Math.abs(decoded.ptsSeconds - duringDecoded.ptsSeconds) > 0.000001)
+          ) {
+            throw new Error('关键帧对应的源视频版本已发生变化，请重新导出。');
+          }
           const frameTime = new Date(videoTimeAt(frameSource, decoded.offsetSeconds));
           const jpeg = writeEvidenceExif(decoded.jpeg, {
             capturedAt: frameTime,
@@ -580,6 +636,7 @@ export async function exportCase(
       range: ExportRange,
       requiredOffsets: number[],
     ) => {
+      reportProgress(3, '按选定范围导出并检查大小');
       const videoStarted = performance.now();
       const localEncoding = await makeRangeVideo(
         options.ffmpegPath ?? 'ffmpeg',
@@ -602,7 +659,7 @@ export async function exportCase(
           codec: input.uploadCodec,
           requiredOffsets: requiredOffsets.map((offset) => offset - sourceOffset),
           qualityOffsets: requiredOffsets.map((offset) => offset - sourceOffset),
-          onProgress: options.onProgress,
+          onProgress: (stage) => reportProgress(3, stage),
         },
       );
       return {
@@ -673,32 +730,62 @@ export async function exportCase(
       }
     };
 
-    options.onProgress?.('复制原片并验证哈希');
+    reportProgress(0, '复制原片并验证哈希');
     const copyStarted = performance.now();
+    const canPrepareFastImpl = options.canPrepareFast ?? canPrepareSourceFast;
     const fastMask = await Promise.all(
       descriptors.map((descriptor) =>
-        canPrepareSourceFast(descriptor.sourceVideo.file.path, temporaryPath),
+        canPrepareFastImpl(descriptor.sourceVideo.file.path, temporaryPath),
       ),
     );
     const allFast = fastMask.every(Boolean);
+    const verifySemaphore = createAsyncSemaphore(MAX_CONCURRENT_VERIFIES);
     const verifyPromises: Promise<void>[] = [];
     let copyAborted = false;
+    let firstCopyFailure: unknown = null;
+    const recordFailure = (error: unknown) => {
+      if (!copyAborted) {
+        copyAborted = true;
+        firstCopyFailure = error;
+      }
+    };
 
     const prepareOne = async (descriptor: SourceCopyDescriptor) => {
       if (copyAborted) return;
-      const prepared = await prepareSourceMaterial(
-        descriptor.sourceVideo.file.path,
-        descriptor.originalPath,
-      );
-      trackTask(prepared.verifyPromise);
-      verifyPromises.push(prepared.verifyPromise);
-      await trustedFile(descriptor.sourceVideo.file);
-      await reuseByteIdenticalTimeline(
-        descriptor.sourceVideo.file.path,
-        descriptor.originalPath,
-      );
-      preparedResults[descriptor.sourceIndex] = { descriptor, prepared };
-      maybeStartOverlappingStages(allFast);
+      const expectedSourceIdentity = initialIdentities.get(descriptor.sourceVideo.id)!;
+      try {
+        const prepared = await prepareSourceImpl(
+          descriptor.sourceVideo.file.path,
+          descriptor.originalPath,
+          { expectedSourceIdentity },
+        );
+        const verifyTask = trackTask(
+          verifySemaphore.run(async () => {
+            if (copyAborted) return;
+            try {
+              await prepared.verify();
+              await trustedFile(descriptor.sourceVideo.file);
+              const currentIdentity = await readSourceIdentity(descriptor.sourceVideo.file.path);
+              if (!sameFileIdentity(currentIdentity, expectedSourceIdentity)) {
+                throw new Error('Source changed after scanning; scan again before export.');
+              }
+              await reuseByteIdenticalTimeline(
+                descriptor.sourceVideo.file.path,
+                descriptor.originalPath,
+              );
+              preparedResults[descriptor.sourceIndex] = { descriptor, prepared };
+              maybeStartOverlappingStages(allFast);
+            } catch (error) {
+              recordFailure(error);
+              throw error;
+            }
+          }),
+        );
+        verifyPromises.push(verifyTask);
+      } catch (error) {
+        recordFailure(error);
+        throw error;
+      }
     };
 
     try {
@@ -722,12 +809,15 @@ export async function exportCase(
         runWithConcurrency(fastDescriptors, MAX_CONCURRENT_FAST_COPIES, prepareOne),
       );
       for (const descriptor of slowDescriptors) {
+        if (copyAborted) break;
         await trackTask(prepareOne(descriptor));
       }
       await Promise.all(verifyPromises);
+      if (firstCopyFailure) throw firstCopyFailure;
     } catch (error) {
       copyAborted = true;
-      throw error;
+      await Promise.allSettled(verifyPromises);
+      throw firstCopyFailure ?? error;
     }
 
     const exportMaterialCopy = performance.now() - copyStarted;
@@ -780,7 +870,6 @@ export async function exportCase(
       'utf8',
     );
     if (!evidenceTask) {
-      options.onProgress?.('提取并校验证据图');
       evidenceTask = trackTask(extractEvidenceFromCopies());
     }
     const { frameRecords, exportEvidence } = await evidenceTask;
@@ -811,7 +900,7 @@ export async function exportCase(
       overlappingVideoTask ? await overlappingVideoTask : null;
     let joinedPath: string | null = null;
     if (!localEncodingResult) {
-      options.onProgress?.('准备提交视频');
+      reportProgress(2, '准备提交视频');
       // If the complete selected range and its aligned start are inside one
       // source, there is no need to write and re-read a concatenation of every
       // original. Preserve the joined timeline in the returned metadata.
@@ -847,12 +936,9 @@ export async function exportCase(
           await rm(concatPath);
         }
       }
-      options.onProgress?.('按选定范围导出并检查大小');
       localEncodingResult = await trackTask(
         runSingleDirectEncode(uploadSource, sourceOffset, range, requiredOffsets),
       );
-    } else {
-      options.onProgress?.('按选定范围导出并检查大小');
     }
 
     const { localEncoding, sourceOffset, exportVideo } = localEncodingResult;
@@ -996,22 +1082,68 @@ export async function exportCase(
       material.renderReport(summary, offlineReferral?.note),
       'utf8',
     );
-    options.onProgress?.('保存案件清单');
+    reportProgress(4, '保存案件清单');
     await writeFile(
       join(temporaryPath, 'metadata.json'),
       `${JSON.stringify(metadata, null, 2)}\n`,
       'utf8',
     );
-    await rename(temporaryPath, casePath);
+    if (options.onBeforeRename) {
+      await options.onBeforeRename(temporaryPath);
+    }
     await Promise.all(
-      preparedEntries.map(({ descriptor, prepared }) =>
-        recordVerifiedSourceCopy(
+      preparedEntries.map(async ({ descriptor, prepared }) => {
+        if (!prepared.copyIdentity) {
+          throw new Error('原片副本身份校验缺失，请重新导出。');
+        }
+        const currentCopyIdentity = await readSourceIdentity(descriptor.originalPath);
+        if (!sameFileIdentity(currentCopyIdentity, prepared.copyIdentity)) {
+          throw new Error('原片副本在导出结束前发生异常变化，请重新导出。');
+        }
+      }),
+    );
+    await rename(temporaryPath, casePath);
+    try {
+      if (options.onAfterRename) {
+        await options.onAfterRename(casePath);
+      }
+      await Promise.all(
+        preparedEntries.map(async ({ descriptor, prepared }) => {
+          const publishedIdentity = await readSourceIdentity(
+            join(casePath, descriptor.originalName),
+          );
+          if (
+            !prepared.copyIdentity ||
+            !sameFileIdentity(publishedIdentity, prepared.copyIdentity)
+          ) {
+            throw new Error('原片副本在导出结束前发生异常变化，请重新导出。');
+          }
+        }),
+      );
+    } catch (error) {
+      await rm(casePath, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      }).catch(() => {});
+      throw error;
+    }
+    await Promise.all(
+      preparedEntries.map(async ({ descriptor, prepared }) => {
+        await writeCachedSourceSha256(
+          descriptor.sourceVideo.file.path,
+          prepared.sourceIdentity,
+          prepared.sha256,
+        );
+        await recordVerifiedSourceCopy(
           descriptor.sourceVideo.file.path,
           prepared.sourceIdentity,
           prepared.sha256,
           join(casePath, descriptor.originalName),
-        ),
-      ),
+          prepared.copyIdentity,
+        );
+      }),
     );
     return {
       evidenceEventTime: evidenceEventTime.toISOString(),
@@ -1045,7 +1177,12 @@ export async function exportCase(
     };
   } catch (error) {
     await Promise.allSettled(inFlightTasks);
-    await rm(temporaryPath, { recursive: true, force: true });
+    await rm(temporaryPath, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    }).catch(() => {});
     throw error;
   }
 }
