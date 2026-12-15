@@ -7,9 +7,24 @@ import { judgmentPlugin } from './judgment-gemini/index.ts';
 import { genericSourcePlugin } from './source-generic/index.ts';
 import { vantrueSourcePlugin } from './source-vantrue/index.ts';
 import { offlineMaterialPlugin } from './platform-offline/index.ts';
+import { photoAnchorPlugin } from './anchor-photo/index.ts';
+import { lockedVideoAnchorPlugin } from './anchor-locked-video/index.ts';
+import { allVideosAnchorPlugin } from './anchor-all-videos/index.ts';
 
-export const builtinPlugins = [vantrueSourcePlugin, genericSourcePlugin, offlineMaterialPlugin,
-  createAmapPlugin(), appleGeoPlugin, appleVisionPlugin, hyperlprPlugin, auxiliaryPlatePlugin, judgmentPlugin];
+export const builtinPlugins = [
+  vantrueSourcePlugin,
+  genericSourcePlugin,
+  photoAnchorPlugin,
+  lockedVideoAnchorPlugin,
+  allVideosAnchorPlugin,
+  offlineMaterialPlugin,
+  createAmapPlugin(),
+  appleGeoPlugin,
+  appleVisionPlugin,
+  hyperlprPlugin,
+  auxiliaryPlatePlugin,
+  judgmentPlugin,
+];
 
 // The local server build supplies hashes of the reviewed implementation and its shipped adapters.
 declare const __MYGO_BUILTIN_HASHES__: Record<string, string>;

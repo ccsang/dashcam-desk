@@ -1,10 +1,12 @@
 import { GeoRouter } from '../lib/plugins/geo-router.ts';
 import { PlateRecognitionCoordinator } from '../lib/plugins/plate-coordinator.ts';
 import { amapPluginId, amapSecretSlot } from '../lib/plugins/legacy-geo.ts';
-import type { SourceDevice, PluginRef } from '../lib/plugins/contracts.ts';
+import type { SourceDevice, PluginRef, DesktopExtensionPoint, LocalTokenReadResult, EventAnchorDetector } from '../lib/plugins/contracts.ts';
+import { photoAnchorId, photoAnchorDetector } from '../plugins/builtin/anchor-photo/index.ts';
+import { ONBOARDING_PREFERENCE_KEY, readOnboardingSettings } from '../lib/onboarding/settings.ts';
+import { commonDirectoryForFiles, quickProbeMediaStats, readOnboardingState, saveOnboardingState, selectAnchorProvider } from '../lib/onboarding/probe.ts';
 import type { PluginRegistry } from '../lib/plugins/registry.ts';
 import { PluginCatalogService } from '../lib/plugins/catalog.ts';
-import type { DesktopExtensionPoint, LocalTokenReadResult } from '../lib/plugins/contracts.ts';
 import type { PluginSnapshot } from '../lib/plugins/reconciler.ts';
 import { resolveSourceForCase, sourceCandidates } from '../lib/plugins/source-router.ts';
 import { ID_PATTERN } from '../lib/plugins/manifest.ts';
@@ -75,7 +77,7 @@ import { additionalCaseDraft, sourceDraftForAdditionalCase } from '../lib/histor
 import { discardLocalReselection, prepareLocalReselection, type PreparedReselection } from '../lib/history/reselection';
 import { caseHistoryDetail, listCaseHistory } from '../lib/history/store';
 import { readOfflineReport } from '../lib/history/offline-report.ts';
-import { openExportEvidence, openExportMetadata, openHistoryPreview, previewStream } from '../lib/history/preview';
+import { openExportEvidence, openExportMetadata, openHistoryPreviewOrVideoFrame, previewStream } from '../lib/history/preview';
 import type { HistoryListQuery, HistoryStorageRow } from '../lib/history/types';
 import { buildScanApiResponse, type ScanApiResponse, type ScanEvent } from './scan-events';
 
@@ -357,6 +359,21 @@ function recordBody(value: unknown): ScanRequestBody {
   return value as ScanRequestBody;
 }
 
+function scanFilesFromBody(body: Record<string, unknown>): string[] | undefined {
+  if (body.files === undefined) return undefined;
+  if (!Array.isArray(body.files) || body.files.length === 0 || body.files.length > 500) {
+    throw new HttpError(400, 'invalid_files', '请选择 1 至 500 个有效媒体文件。');
+  }
+  const normalized: string[] = [];
+  for (const item of body.files) {
+    if (typeof item !== 'string' || !isAbsolute(item) || item.length > 4096 || item.includes('\0')) {
+      throw new HttpError(400, 'invalid_files', '所选文件路径无效。');
+    }
+    normalized.push(item);
+  }
+  return normalized;
+}
+
 function scanRootFromBody(body: ScanRequestBody): string {
   const value = body.directory ?? body.root ?? body.path;
   if (typeof value !== 'string' || value.trim().length === 0) {
@@ -593,7 +610,7 @@ async function analysisInputFromBody(value: unknown, index: MediaIndex, device?:
   }
   const photo = index.getMediaById(body.photoId);
   const video = index.getMediaById(body.videoId);
-  if (!photo || photo.kind !== 'photo' || !video || video.kind !== 'video') {
+  if (!photo || (photo.kind !== 'photo' && photo.kind !== 'video') || !video || video.kind !== 'video') {
     throw new HttpError(404, 'media_not_found', 'Indexed photo or video was not found.');
   }
   if (typeof body.eventTime !== 'string' || Number.isNaN(new Date(body.eventTime).getTime())) {
@@ -1305,11 +1322,40 @@ export function installRoutes(
         new HttpError(400, 'plugin_action_failed', error instanceof Error && !('code' in error) ? error.message : '无法读取或更新本地插件包。')));
       return;
     }
-    if (plugins && url.pathname === '/api/local/imports/probe' && method === 'POST') {
-      void readJsonBody(request).then(value => plugins.use(async snapshot => {
-        const {source, choices} = await sourceCandidates(snapshot, scanRootFromBody(recordBody(value)));
-        return {source: source.ref, choices};
-      })).then(value => sendJson(response, 200, value), error => errorResponse(response, error instanceof HttpError ? error :
+    if (url.pathname === '/api/local/imports/probe' && method === 'POST') {
+      void readJsonBody(request).then(async value => {
+        const raw = recordBody(value) as Record<string, unknown>;
+        const files = scanFilesFromBody(raw);
+        const root = files ? commonDirectoryForFiles(files) : scanRootFromBody(raw);
+        await assertDesktopTestPath(root);
+        const probeStats = await quickProbeMediaStats(root, files);
+        if (!plugins) {
+          return {
+            source: { id: 'legacy', version: '1.0.0', contentHash: 'legacy', name: '内置读取' },
+            choices: [],
+            anchor: { id: photoAnchorId, version: '1.0.0', contentHash: 'legacy', name: '拍照锚点' },
+            anchorChoices: [],
+            ...probeStats,
+          };
+        }
+        return plugins.use(async snapshot => {
+          const { source, choices } = await sourceCandidates(snapshot, root);
+          const requestedAnchor = typeof raw.anchorPluginId === 'string' ? raw.anchorPluginId : undefined;
+          const { anchor, choices: anchorChoices } = selectAnchorProvider(
+            snapshot,
+            plugins.defaultBindings()['event.anchor@1'],
+            requestedAnchor,
+            Boolean(files),
+          );
+          return {
+            source: source.ref,
+            choices,
+            anchor: anchor?.ref ?? null,
+            anchorChoices,
+            ...probeStats,
+          };
+        });
+      }).then(value => sendJson(response, 200, value), error => errorResponse(response, error instanceof HttpError ? error :
         new HttpError(400, 'invalid_source', '无法识别此素材目录。')));
       return;
     }
@@ -1536,7 +1582,7 @@ export function installRoutes(
           throw new HttpError(400, 'invalid_gps_frame', '关键画面信息无效。');
         const photo = index.getMediaById(body.photoId);
         const video = index.getMediaById(body.videoId);
-        if (!photo || photo.kind !== 'photo' || !video || video.kind !== 'video' || photo.rootPath !== video.rootPath)
+        if (!photo || (photo.kind !== 'photo' && photo.kind !== 'video') || !video || video.kind !== 'video' || photo.rootPath !== video.rootPath)
           throw new HttpError(404, 'media_not_found', '找不到同一素材目录中的照片和视频。');
         if (index.fingerprint(video) !== body.sourceFingerprint)
           throw new HttpError(409, 'stale_gps_source', '关键画面源视频已变化，请重新载入素材。');
@@ -1626,6 +1672,19 @@ export function installRoutes(
         const entries=readViolationCatalog(index);
         return {entries, revision:revisionOf(entries), submitted:index.recentSubmittedBehaviors()};
       })().then(value=>sendJson(response,200,value),error=>errorResponse(response,error));return;
+    }
+    if (url.pathname === '/api/local/settings/onboarding' && (method === 'GET' || method === 'PUT')) {
+      void (async () => {
+        if (method === 'PUT') {
+          return saveOnboardingState(index, recordBody(await readJsonBody(request)), plugins);
+        }
+        return {
+          ...readOnboardingState(index, plugins),
+          amapConfigured: Boolean(amapKey()),
+          transportAvailable: submissions.transportAvailable(),
+        };
+      })().then(value => sendJson(response, 200, value), error => errorResponse(response, error));
+      return;
     }
     if(url.pathname==='/api/local/settings/offline-reporter'&&(method==='GET'||method==='PUT')) {
       void (async()=>{
@@ -1849,13 +1908,30 @@ export function installRoutes(
         const lease = plugins?.capture();
         let scanResult;
         let device;
+        let anchorProvider;
+        let explicitFiles: string[] | undefined;
+        let selectedMediaPaths: string[] | undefined;
         try {
-          const root = scanRootFromBody(body);
+          explicitFiles = scanFilesFromBody(raw);
+          if (Array.isArray(raw.selectedFiles)) {
+            selectedMediaPaths = raw.selectedFiles.filter((item): item is string => typeof item === 'string' && isAbsolute(item));
+          }
+          const root = explicitFiles ? commonDirectoryForFiles(explicitFiles) : scanRootFromBody(body);
           device = lease && (await sourceCandidates(lease.snapshot, root, typeof raw.sourcePluginId === 'string' ? raw.sourcePluginId : undefined)).source;
-          scanResult = await scanner.scan(root, {signal:controller.signal,onFile(file){
+          const requestedAnchorId = typeof raw.anchorPluginId === 'string' ? raw.anchorPluginId : undefined;
+          anchorProvider = lease && selectAnchorProvider(
+            lease.snapshot,
+            plugins?.defaultBindings()['event.anchor@1'],
+            requestedAnchorId,
+            Boolean(explicitFiles),
+          ).anchor;
+          const onScannedFile = (file: import('../lib/scanner/media-scanner').ScannedMediaFile) => {
             progress.discovered++;
             if(file.kind==='photo') {progress.photos++; if(file.change==='inserted')progress.inserted++; index.recordImport(batchId,file.id,file.change==='inserted');}
-          }});
+          };
+          scanResult = explicitFiles
+            ? await scanner.scanFiles(explicitFiles, { signal: controller.signal, onFile: onScannedFile })
+            : await scanner.scan(root, { signal: controller.signal, onFile: onScannedFile });
           // A coalesced scan does not replay onFile callbacks for its second caller.
           progress.discovered=scanResult.counts.discovered;
           progress.photos=scanResult.counts.photos;
@@ -1870,19 +1946,39 @@ export function installRoutes(
           throw error;
         }
         try {
+        const selectedMediaIds = selectedMediaPaths?.length
+          ? scanResult.files
+              .filter(file => selectedMediaPaths!.some(target => normalizeAbsolutePath(target) === file.path))
+              .map(file => file.id)
+          : undefined;
+        const activeAnchorDetector: EventAnchorDetector = anchorProvider?.capability ?? photoAnchorDetector;
         const payload = await buildScanApiResponse(index, scanResult, {
           matchWindowSeconds: options.matchWindowSeconds,
           timeOffsetSeconds: timeOffsetFromBody(body),
           timeZone: options.timeZone,
           device: device?.capability,
+          anchorDetector: activeAnchorDetector,
+          anchorPluginRef: anchorProvider?.ref,
+          selectedMediaIds,
           sourceCacheKey: device && `${device.ref.contentHash}:${device.configHash}`,
           plateCoordinator: coordinator(lease?.snapshot),
         });
-        if (device && plugins) {
-          payload.sourcePlugin = device.ref;
-          for (const event of payload.events) if (!plugins.casePlugins(event.id).source) {
-            const frozen = plugins.bindCase(event.id, {source: device.ref});
-            index.recordCasePluginSnapshot(event.id, frozen);
+        const importedStatusById = new Map(scanResult.files.map(file => [file.id, file.change === 'inserted']));
+        for (const event of payload.events) {
+          index.recordImport(batchId, event.id, importedStatusById.get(event.id) ?? true);
+        }
+        if (plugins) {
+          if (device) payload.sourcePlugin = device.ref;
+          for (const event of payload.events) {
+            const current = plugins.casePlugins(event.id);
+            const binding = {
+              ...(!current.source && device ? { source: device.ref } : {}),
+              ...(!current.anchor && anchorProvider ? { anchor: anchorProvider.ref } : {}),
+            };
+            if (binding.source || binding.anchor) {
+              const frozen = plugins.bindCase(event.id, binding);
+              index.recordCasePluginSnapshot(event.id, frozen);
+            }
           }
         }
         if(controller.signal.aborted) throw new HttpError(409,'import_cancelled','导入已停止，已入库的记录保留。');
@@ -2098,7 +2194,7 @@ export function installRoutes(
         const caseId = historyId(historyPreviewMatch[1], 'case_id');
         const previewKey = decodeRouteSegment(historyPreviewMatch[2], 'preview_key');
         try {
-          const file = await openHistoryPreview(index, caseId, previewKey);
+          const file = await openHistoryPreviewOrVideoFrame(index, caseId, previewKey, previewFrame);
           await streamHistoryFile(request, response, file);
         } catch (error) {
           throw historyRouteError(error, 'preview_not_found');
@@ -2361,7 +2457,8 @@ export function installRoutes(
         const source = input.contextVideos?.find(v => v.id === body.regionVideoId && v.fingerprint === body.sourceFingerprint);
         if (!source?.id || !source.fingerprint || body.offsetSeconds < 0 || body.offsetSeconds > source.durationSeconds)
           throw new HttpError(409, 'region_source_changed', '原片来源或时间已变化，请重新载入当前案件。');
-        const result = await recognizePlateRegion({ ...source, id: source.id, fingerprint: source.fingerprint }, body.offsetSeconds, box, { signal: controller.signal, target: body.mode === 'target', coordinator: coordinator(lease?.snapshot) });
+        const configuredPrefix = readOnboardingSettings(index.getPreference(ONBOARDING_PREFERENCE_KEY)).platePrefix || undefined;
+        const result = await recognizePlateRegion({ ...source, id: source.id, fingerprint: source.fingerprint }, body.offsetSeconds, box, { signal: controller.signal, target: body.mode === 'target', defaultRegionPrefix: configuredPrefix, coordinator: coordinator(lease?.snapshot) });
         const file = index.getMediaById(source.id);
         if (!file) throw new HttpError(409, 'region_source_changed', '原片已变化，请重新载入当前案件。');
         await verifyVideo(file);
@@ -2410,8 +2507,10 @@ export function installRoutes(
         const judgment = (preferredJudgmentId ? judgmentList.find(entry => entry.ref.id === preferredJudgmentId) : undefined) ?? judgmentList[0];
         try {
           const caseId = String(body.photoId);
+          const configuredPrefix = readOnboardingSettings(index.getPreference(ONBOARDING_PREFERENCE_KEY)).platePrefix || undefined;
           const input = await analysisInputFromBody(body, index, await sourceForCase(snapshot, caseId));
           input.plateCoordinator = plate;
+          input.defaultRegionPrefix = configuredPrefix;
           if (snapshot) input.judgment = judgment?.capability ?? null;
           if (url.pathname==='/api/local/analyze-event') {
             if (input.metadataOnly) observation?.update({feature:'location',action:'load'});
@@ -2424,7 +2523,7 @@ export function installRoutes(
             if(!range||!Array.isArray(range.sourceVideoIds)||!range.sourceVideoIds.length||range.sourceVideoIds.length>20)throw new HttpError(400,'invalid_range','请选择有效的视频区间。');
             const sources=input.contextVideos!.map(video=>({...video,id:video.id!,fingerprint:video.fingerprint!}));
             const segments=rangeSegments(range,sources);
-            const result = await recognizePlateRange(sources, segments, report, plate, controller.signal);
+            const result = await recognizePlateRange(sources, segments, report, plate, controller.signal, configuredPrefix);
             if (result.platePlugins.length) bindAnalysis(caseId, {plate: result.platePlugins});
             return result;
           }

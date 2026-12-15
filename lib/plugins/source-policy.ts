@@ -10,5 +10,10 @@ export function sourceFile(file: {path: string; rootPath: string; name: string})
 }
 export function genericContextKey(file: SourceFile) {
   const stem = file.name.replace(/\.[^.]+$/u, '');
-  return `${posix.dirname(file.relativePath)}:${stem.match(/(?:_[A-Za-z])+$/u)?.[0] ?? ''}`;
+  const cameraSuffix =
+    stem.match(/(?:_[A-Za-z])+$/u)?.[0] ??
+    stem.match(/[-_](?:front|back|rear|interior|left|right|cabin|[FRABC])$/iu)?.[0] ??
+    stem.match(/\d([FR])$/u)?.[1] ??
+    '';
+  return `${posix.dirname(file.relativePath)}:${cameraSuffix.toUpperCase()}`;
 }

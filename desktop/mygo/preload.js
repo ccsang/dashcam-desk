@@ -34,6 +34,7 @@
       }),
     } : {}),
     chooseDirectory: (purpose = '') => call('ChooseDirectory', purpose),
+    chooseMediaFiles: () => call('ChooseMediaFiles'),
     ...(channel === 'production' ? {
       openPrivacySettings: () => call('OpenPrivacySettings'),
       getAmapSettings: () => call('GetAmapSettings'),

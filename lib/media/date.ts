@@ -277,6 +277,12 @@ const filenamePatterns: readonly FilenamePattern[] = [
       /(?:^|\D)(\d{4})(\d{2})(\d{2})[T _.-]?(\d{2})(\d{2})(\d{2})(?:[._-](\d{3}))?(?:Z|[+-]\d{2}:?\d{2})?(?=\D|$)/i,
     groups: [1, 2, 3, 4, 5, 6, 7],
   },
+  // 240904_123456 (2-digit year 20xx)
+  {
+    expression:
+      /(?:^|\D)(\d{2})(\d{2})(\d{2})[T _.-](\d{2})(\d{2})(\d{2})(?=\D|$)/i,
+    groups: [1, 2, 3, 4, 5, 6],
+  },
 ];
 
 /**
@@ -298,9 +304,10 @@ export function parseFilenameTimestamp(
         group === undefined ? undefined : match[group],
       );
     const offsetMatch = /(Z|[+-]\d{2}:?\d{2})(?=\D|$)/i.exec(match[0]);
+    const rawYear = Number(year);
     const parsed = dateFromParts(
       {
-        year: Number(year),
+        year: rawYear < 100 ? 2000 + rawYear : rawYear,
         month: Number(month),
         day: Number(day),
         hour: Number(hour),

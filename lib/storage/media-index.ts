@@ -8,7 +8,7 @@ import type { StatisticsRecord } from '../statistics/model.ts';
 import { resolveCaseState, activeExport, contentFingerprint } from '../history/lifecycle-server.ts';
 import {canTransferOffline, offlineStates} from '../history/lifecycle.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import {
   dirname,
   isAbsolute,
@@ -610,7 +610,11 @@ export class MediaIndex {
    * This is deliberately public so a scan response can record its calibrated
    * event time without making the renderer scan the card again.
    */
-  syncCaseHistory(eventId: string, cachePhoto = true): void {
+  syncCaseHistory(
+    eventId: string,
+    cachePhoto = true,
+    anchorMeta?: { anchorKind?: 'photo' | 'video'; anchorOffsetSeconds?: number; anchorReason?: string },
+  ): void {
     const media = this.getMediaById(eventId);
     const current = this.database
       .prepare('SELECT * FROM case_history WHERE case_id=?')
@@ -626,7 +630,13 @@ export class MediaIndex {
       ? storedIgnored && nullableString(disposition?.fingerprint ?? null) === this.fingerprint(media)
       : storedIgnored;
 
-    if (media && media.kind === 'photo') {
+    const isVideoCase = media?.kind === 'video' && (
+      anchorMeta?.anchorKind === 'video' ||
+      Boolean(current) ||
+      Boolean(review) ||
+      Boolean(disposition)
+    );
+    if (media && (media.kind === 'photo' || isVideoCase)) {
       const metadata = media.metadata && typeof media.metadata === 'object'
         ? media.metadata as { capturedAt?: unknown }
         : null;
@@ -634,13 +644,18 @@ export class MediaIndex {
       const eventTime = typeof review?.draft.eventTime === 'string'
         ? activeExport(review.draft, review.exports)?.evidenceEventTime ?? this.evidenceTimingForDraft(review.draft)?.eventTime ?? review.draft.eventTime
         : nullableString(current?.event_time ?? null) ?? capturedAt;
-      const originalPhotoTime = review?.draft.originalPhotoTime ?? capturedAt ?? nullableString(current?.original_photo_time ?? null);
+      const originalPhotoTime = review?.draft.originalPhotoTime ?? (media.kind === 'photo' ? capturedAt : null) ?? nullableString(current?.original_photo_time ?? null);
       const fields = review?.draft.fields ?? null;
+      const prevSummary = jsonObject(current?.summary_json ?? null);
+      const resolvedAnchorKind = anchorMeta?.anchorKind ?? (typeof prevSummary.anchorKind === 'string' ? prevSummary.anchorKind : media.kind);
       const summary = JSON.stringify({
-        ...jsonObject(current?.summary_json ?? null),
+        ...prevSummary,
         fields,
         sizeBytes: media.size,
         mtimeMs: media.mtimeMs,
+        ...(resolvedAnchorKind === 'video' ? { anchorKind: 'video' } : {}),
+        ...(anchorMeta?.anchorOffsetSeconds !== undefined ? { anchorOffsetSeconds: anchorMeta.anchorOffsetSeconds } : {}),
+        ...(anchorMeta?.anchorReason ? { anchorReason: anchorMeta.anchorReason } : {}),
       });
       const now = Date.now();
       this.database.prepare(`INSERT INTO case_history(
@@ -798,6 +813,41 @@ export class MediaIndex {
       if (temporary && existsSync(temporary)) {
         try { unlinkSync(temporary); } catch { /* Ignore cache cleanup failures. */ }
       }
+    }
+  }
+
+  cacheVideoPreview(caseId: string, video: IndexedMediaFile, jpegBytes: Buffer): { path: string; mimeType: string; sizeBytes: number; mtimeMs: number } | null {
+    if (video.kind !== 'video' || !jpegBytes.length || jpegBytes.length > MAX_HISTORY_PREVIEW_BYTES) return null;
+    let temporary: string | null = null;
+    try {
+      const directory = resolve(dirname(this.databasePath), '.history-previews');
+      mkdirSync(directory, { recursive: true });
+      const target = resolve(directory, `${caseId}.jpg`);
+      temporary = `${target}.${process.pid}.${Date.now()}.tmp`;
+      writeFileSync(temporary, jpegBytes);
+      renameSync(temporary, target);
+      temporary = null;
+      const cached = lstatSync(target);
+      if (!cached.isFile() || cached.size > MAX_HISTORY_PREVIEW_BYTES) {
+        unlinkSync(target);
+        return null;
+      }
+      const sourceFingerprint = this.fingerprint(video);
+      this.database.prepare(`INSERT INTO case_history_previews(
+          case_id,preview_key,preview_kind,path,source_fingerprint,mime_type,size_bytes,mtime_ms,created_at_ms)
+        VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(case_id,preview_key) DO UPDATE SET
+          preview_kind=excluded.preview_kind,path=excluded.path,
+          source_fingerprint=excluded.source_fingerprint,mime_type=excluded.mime_type,
+          size_bytes=excluded.size_bytes,mtime_ms=excluded.mtime_ms,created_at_ms=excluded.created_at_ms`)
+        .run(caseId, 'thumbnail', 'thumbnail', target, sourceFingerprint, 'image/jpeg',
+          cached.size, Math.trunc(cached.mtimeMs), Date.now());
+      return { path: target, mimeType: 'image/jpeg', sizeBytes: cached.size, mtimeMs: cached.mtimeMs };
+    } catch {
+      if (temporary && existsSync(temporary)) {
+        try { unlinkSync(temporary); } catch { /* Ignore cache cleanup failures. */ }
+      }
+      return null;
     }
   }
 
@@ -1581,7 +1631,7 @@ export class MediaIndex {
   reviewSourceKey(photoId: string, videoId: string, timeOffsetSeconds: number): string {
     const photo = this.getReviewPhoto(photoId, videoId);
     const video = this.getMediaById(videoId);
-    if (!photo || photo.kind !== 'photo' || !video || video.kind !== 'video' || photo.rootPath !== video.rootPath) throw new Error('复核素材不在同一扫描目录。');
+    if (!photo || (photo.kind !== 'photo' && photo.kind !== 'video') || !video || video.kind !== 'video' || photo.rootPath !== video.rootPath) throw new Error('复核素材不在同一扫描目录。');
     const clocks=this.listMediaByRoot(video.rootPath).filter(file=>file.kind==='video').map(file=>{
       const metadata=file.metadata as {capturedAt?:string;manualClock?:{revision?:string}}|null;
       return [file.id,metadata?.capturedAt??null,metadata?.manualClock?.revision??null];
@@ -1695,7 +1745,11 @@ export class MediaIndex {
 
   saveReview(eventId: string, expectedRevision: number, value: unknown, usage?: UsageIdentity): ReviewRecord {
     const offline=Boolean(this.getOfflineReferral(eventId));
-    const draft = parseReviewDraft(value,{allowUnidentifiedPlate:offline});
+    const targetPlatformId = value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as { targetPlatformId?: unknown }).targetPlatformId
+      : undefined;
+    const allowMissingGps = offline || targetPlatformId === 'local-only';
+    const draft = parseReviewDraft(value,{allowUnidentifiedPlate:offline, allowMissingGps});
     if (this.isEventIgnored(eventId)) throw new Error('案件已忽略，请恢复后再修改。');
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('复核版本无效。');
     if (draft.sourceKey !== this.reviewSourceKey(eventId, draft.videoId, draft.timeOffsetSeconds)) throw new Error('素材或时间校准已经变化，请重新扫描并复核。');
@@ -1863,7 +1917,7 @@ export class MediaIndex {
         this.database.prepare(`UPDATE case_history SET source_available=0,last_seen_at_ms=?,updated_at_ms=?
           WHERE root_path=? AND source_available=1 AND source_path IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.absolute_path=case_history.source_path
-              AND m.root_path=? AND m.scan_generation=? AND m.media_kind='photo')`)
+              AND m.root_path=? AND m.scan_generation=? AND m.media_kind IN ('photo','video'))`)
           .run(Date.now(), Date.now(), rootPath, rootPath, completion.scanId);
         const result = this.database
           .prepare(
@@ -1949,7 +2003,7 @@ export class MediaIndex {
     }
     const row = this.findByIdStatement.get(link ? stringFromSql(link.source_photo_id) : caseId) as MediaRow | undefined;
     const photo = row ? mediaFromRow(row) : null;
-    return photo?.kind === 'photo' ? { ...photo, id: caseId } : null;
+    return photo && (photo.kind === 'photo' || photo.kind === 'video') ? { ...photo, id: caseId } : null;
   }
 
   getMediaByPath(filePath: string): IndexedMediaFile | null {

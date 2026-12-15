@@ -13,7 +13,7 @@ import type { CatalogPackageItem, CatalogQueryResult } from '@/lib/plugins/catal
 import type { PluginSourceRecord } from '@/lib/plugins/store';
 
 const categories = [
-  ['设备', ['source.device@1']], ['平台', ['platform.material@1', 'platform.transport@1']],
+  ['设备', ['source.device@1']], ['锚点', ['event.anchor@1']], ['平台', ['platform.material@1', 'platform.transport@1']],
   ['地理', ['geo.provider@1']], ['车牌', ['plate.recognizer@1']], ['研判', ['analysis.judgment@1']],
 ] as const;
 const statusLabels = {active: '已启用', disabled: '已停用', pending: '待配置', error: '错误', draining: '正在排空', unsupported_os: '系统不兼容'};
@@ -473,6 +473,7 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
           const sortable = entry.manifest.provides.find(point => point === 'geo.provider@1' || point === 'plate.recognizer@1');
           const selectableDefault = entry.manifest.provides.find(point =>
             (point === 'platform.material@1' && (entry.platformPolicy?.channel ?? entry.manifest.materialSpec?.channel) !== 'offline') ||
+            point === 'event.anchor@1' ||
             point === 'analysis.judgment@1',
           );
           const group = sortable ? all.filter(plugin => plugin.manifest.provides.includes(sortable)) : [];

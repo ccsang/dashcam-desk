@@ -13,7 +13,7 @@ export interface PlatformTransportClient {
 }
 
 export const extensionPoints = [
-  'source.device@1', 'platform.material@1', 'platform.transport@1', 'geo.provider@1',
+  'source.device@1', 'event.anchor@1', 'platform.material@1', 'platform.transport@1', 'geo.provider@1',
   'plate.recognizer@1', 'analysis.judgment@1',
 ] as const;
 export type DesktopExtensionPoint = typeof extensionPoints[number];
@@ -47,6 +47,7 @@ export const emptyConfig: ConfigSchema = {type: 'object', properties: {}, additi
 export interface PlatformMaterialSpec {
   channel: string;
   requireReadablePlate: boolean;
+  requireGps?: boolean;
   maxBytes?: number | null;
   maxFps: number;
   maxDurationSeconds?: number;
@@ -126,6 +127,7 @@ export interface DesktopPluginManifest {
 export interface PluginRef {id: string; version: string; contentHash: string; name: string}
 export interface CasePlugins {
   source?: PluginRef;
+  anchor?: PluginRef;
   material?: PluginRef;
   transport?: PluginRef;
   geo?: PluginRef[];
@@ -182,9 +184,34 @@ export interface SourceDevice {
   sidecars?(file: SourceFile, at: Date, timeZone?: string): Awaitable<SourceSidecar[]>;
   parseTrack?(text: string, timeZone?: string): Awaitable<GpsTrackPoint[]>;
 }
+export interface AnchorMediaFile {
+  id: string;
+  name: string;
+  relativePath: string;
+  extension: string;
+  kind: 'photo' | 'video';
+  size: number;
+  mtimeMs: number;
+  durationSeconds?: number;
+  capturedAt?: string | null;
+}
+export interface EventAnchorCandidate {
+  kind: 'photo' | 'video';
+  mediaId: string;
+  eventOffsetSeconds?: number;
+  reason: string;
+  label?: string;
+}
+export interface EventAnchorDetector {
+  detectAnchors(input: {
+    files: readonly AnchorMediaFile[];
+    selectedIds?: readonly string[];
+  }, signal?: AbortSignal): Awaitable<EventAnchorCandidate[]>;
+}
 export interface PlatformMaterial {
   channel: string;
   requireReadablePlate: boolean;
+  requireGps?: boolean;
   evidenceRoles: readonly ['before', 'during', 'after'];
   maxBytes?: number | null;
   maxFps: number;
@@ -260,6 +287,7 @@ export interface JudgmentAdapter {
 }
 export interface PluginExtensions {
   'source.device@1': SourceDevice;
+  'event.anchor@1': EventAnchorDetector;
   'platform.material@1': PlatformMaterial;
   'platform.transport@1': PlatformTransport;
   'geo.provider@1': GeoProvider;

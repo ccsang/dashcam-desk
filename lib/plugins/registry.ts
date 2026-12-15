@@ -434,7 +434,7 @@ export class PluginRegistry {
   }
   selectDefault(point: DesktopExtensionPoint, pluginId: string | null) {
     return this.edit(async () => {
-      if (point !== 'platform.material@1' && point !== 'analysis.judgment@1')
+      if (point !== 'platform.material@1' && point !== 'analysis.judgment@1' && point !== 'event.anchor@1')
         throw new Error('该能力不支持单选默认绑定。');
       if (pluginId === null) {
         this.store.setDefaultBinding(point, null);

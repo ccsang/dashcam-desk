@@ -188,28 +188,33 @@ export async function readEmbeddedGpsTrack(path: string): Promise<GpsTrackPoint[
 export async function verifyEvidenceExif(
   path: string,
   expectedDate: string,
-  gps: GeoPoint,
+  gps?: GeoPoint,
 ): Promise<Record<string, unknown>> {
   const data = await exiftoolJson(path, [
     'DateTimeOriginal',
     'CreateDate',
-    'GPSLatitude',
-    'GPSLongitude',
-    'GPSLatitudeRef',
-    'GPSLongitudeRef',
-    'GPSDateStamp',
-    'GPSTimeStamp',
+    ...(gps ? [
+      'GPSLatitude',
+      'GPSLongitude',
+      'GPSLatitudeRef',
+      'GPSLongitudeRef',
+      'GPSDateStamp',
+      'GPSTimeStamp',
+    ] : []),
   ]);
-  const actual = gpsFromExiftool(data);
-  if (
-    data.DateTimeOriginal !== expectedDate ||
-    data.CreateDate !== expectedDate ||
-    !actual ||
-    Math.abs(actual.latitude - gps.latitude) > 1e-6 ||
-    Math.abs(actual.longitude - gps.longitude) > 1e-6 ||
-    data.GPSLatitudeRef !== (gps.latitude < 0 ? 'S' : 'N') ||
-    data.GPSLongitudeRef !== (gps.longitude < 0 ? 'W' : 'E')
-  )
-    throw new Error('ExifTool 回读与最终确认的时间/GPS 不一致，案件包未生成。');
+  if (data.DateTimeOriginal !== expectedDate || data.CreateDate !== expectedDate) {
+    throw new Error('ExifTool 回读与最终确认的时间不一致，案件包未生成。');
+  }
+  if (gps) {
+    const actual = gpsFromExiftool(data);
+    if (
+      !actual ||
+      Math.abs(actual.latitude - gps.latitude) > 1e-6 ||
+      Math.abs(actual.longitude - gps.longitude) > 1e-6 ||
+      data.GPSLatitudeRef !== (gps.latitude < 0 ? 'S' : 'N') ||
+      data.GPSLongitudeRef !== (gps.longitude < 0 ? 'W' : 'E')
+    )
+      throw new Error('ExifTool 回读与最终确认的时间/GPS 不一致，案件包未生成。');
+  }
   return data;
 }

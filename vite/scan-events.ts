@@ -1,5 +1,6 @@
 import type { PlateRecognitionCoordinator } from '../lib/plugins/plate-coordinator.ts';
-import type { PluginRef, SourceDevice } from '../lib/plugins/contracts.ts';
+import type { AnchorMediaFile, EventAnchorCandidate, EventAnchorDetector, PluginRef, SourceDevice } from '../lib/plugins/contracts.ts';
+import { isLockedVideoFile } from '../plugins/builtin/anchor-locked-video/index.ts';
 import { legacySource } from '../lib/plugins/legacy.ts';
 import { sourceFile } from '../lib/plugins/source-policy.ts';
 import {videoClockRevision} from '../lib/media/manual-video-clock.ts';
@@ -65,6 +66,8 @@ export interface ScanEventMatch {
 }
 
 export interface ScanEvent {
+  anchorKind?: 'photo' | 'video';
+  anchorReason?: string;
   sourceNotice?: string;
   ignored?: boolean;
   id: string;
@@ -87,6 +90,8 @@ export interface ScanEvent {
 
 export interface ScanApiResponse {
   sourcePlugin?: PluginRef;
+  anchorPlugin?: PluginRef;
+  anchorStats?: { photos: number; lockedVideos: number; totalVideos: number };
   root: string;
   stats: {
     photos: number;
@@ -102,6 +107,9 @@ export interface ScanApiResponse {
 
 export interface BuildScanResponseOptions {
   device?: SourceDevice;
+  anchorDetector?: EventAnchorDetector;
+  anchorPluginRef?: PluginRef;
+  selectedMediaIds?: readonly string[];
   sourceCacheKey?: string;
   plateCoordinator?: PlateRecognitionCoordinator;
   timeZone?: string;
@@ -345,8 +353,15 @@ function streamUrl(id: string): string {
   return `/api/local/media/${encodeURIComponent(id)}`;
 }
 
-function roundSeconds(milliseconds: number): number {
-  return Math.round((milliseconds / 1000) * 1000) / 1000;
+function frameThumbStreamUrl(id: string, fingerprint: string, offsetSeconds: number): string {
+  return `/api/local/frame/${encodeURIComponent(id)}?source=${encodeURIComponent(fingerprint)}&offset=${encodeURIComponent(String(offsetSeconds))}`;
+}
+
+function clampVideoOffset(offsetSeconds: number | undefined, durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return 0;
+  const fallback = Math.min(15, Number((durationSeconds / 2).toFixed(2)));
+  const raw = typeof offsetSeconds === 'number' && Number.isFinite(offsetSeconds) ? offsetSeconds : fallback;
+  return Math.max(0, Math.min(raw, Math.max(0, Number((durationSeconds - 0.1).toFixed(3)))));
 }
 
 function matchScore(
@@ -370,6 +385,10 @@ function compactWarnings(warnings: readonly string[]): string[] {
   ];
 }
 
+function roundSeconds(milliseconds: number): number {
+  return Math.round((milliseconds / 1000) * 1000) / 1000;
+}
+
 /** Convert storage/scanner records into the intentionally path-free client API. */
 export async function buildScanApiResponse(
   index: MediaIndex,
@@ -383,6 +402,7 @@ export async function buildScanApiResponse(
   const videos = hydrated
     .filter((item) => item.file.kind === 'video')
     .map(videoMedia);
+  const lockedVideosCount = videos.filter((video) => isLockedVideoFile(video.relativePath, video.name)).length;
   const windowMs = Math.max(
     0,
     (options.matchWindowSeconds ?? DEFAULT_MATCH_WINDOW_MS / 1000) * 1000,
@@ -397,8 +417,35 @@ export async function buildScanApiResponse(
     }
   }
 
+  const anchorInputs: AnchorMediaFile[] = hydrated.map((item) => ({
+    id: item.file.id,
+    name: item.file.name,
+    relativePath: item.file.relativePath,
+    extension: item.file.extension,
+    kind: item.file.kind,
+    size: item.file.size,
+    mtimeMs: item.file.mtimeMs,
+    ...(item.metadata.durationMs !== null ? { durationSeconds: item.metadata.durationMs / 1000 } : {}),
+    capturedAt: item.metadata.capturedAt,
+  }));
+  const anchorCandidates: EventAnchorCandidate[] = options.anchorDetector
+    ? await options.anchorDetector.detectAnchors({
+        files: anchorInputs,
+        ...(options.selectedMediaIds ? { selectedIds: options.selectedMediaIds } : {}),
+      })
+    : rawPhotos
+        .filter((photo) => !options.selectedMediaIds || options.selectedMediaIds.includes(photo.id))
+        .map((photo) => ({
+          kind: 'photo' as const,
+          mediaId: photo.id,
+          reason: 'photo-trigger',
+          label: '语音/手动拍照',
+        }));
+
+  const photoCandidateIds = new Set(anchorCandidates.filter((c) => c.kind === 'photo').map((c) => c.mediaId));
+  const selectedPhotoMedias = rawPhotos.filter((photo) => photoCandidateIds.has(photo.id));
   const photos = await Promise.all(
-    rawPhotos.map(async (photo): Promise<{media:PhotoMediaFile;gpsSource?:'exif'|'gps-dat';candidates?:GpsCandidate[]}> => {
+    selectedPhotoMedias.map(async (photo): Promise<{media:PhotoMediaFile;gpsSource?:'exif'|'gps-dat';candidates?:GpsCandidate[]}> => {
       if (!photo.capturedAt) return { media: photo };
 
       const gps = await recorderGpsAtTime(photo.path, scan.root,
@@ -412,7 +459,8 @@ export async function buildScanApiResponse(
   );
 
   const embeddedTracks = new Map<string,Promise<GpsTrackPoint[]>>();
-  const events: ScanEvent[] = await Promise.all(photos.map(async ({ media: photo, gpsSource, candidates }) => {
+  const indexedVideos = videos.map(video => index.getMediaById(video.id)).filter(file => file !== null);
+  const photoEvents: ScanEvent[] = await Promise.all(photos.map(async ({ media: photo, gpsSource, candidates }) => {
     const photoTime = photo.capturedAt?.toISOString() ?? null;
     const calibratedEventTime = applyTimeCalibration(
       photo.capturedAt,
@@ -423,6 +471,8 @@ export async function buildScanApiResponse(
       windowMs,
     });
     const event: ScanEvent = {
+      anchorKind: 'photo',
+      anchorReason: 'photo-trigger',
       id: photo.id,
       ignored: index.isEventIgnored(photo.id),
       originalPhotoTime: photoTime,
@@ -447,7 +497,6 @@ export async function buildScanApiResponse(
       if (!event.gps && match.video.gps) { event.gps=match.video.gps; event.gpsSource='video-tag'; }
       event.sourceKey = index.reviewSourceKey(photo.id, match.video.id, timeOffsetMs / 1000);
       event.review = index.getReview(photo.id) ?? undefined;
-      const indexedVideos=videos.map(video=>index.getMediaById(video.id)).filter(file=>file!==null);
       const source=index.getMediaById(match.video.id)!;
       const chain=await contextChain(source,{startTime:match.videoStartAt.toISOString(),durationSeconds:match.video.durationMs!/1000},event.eventTime,indexedVideos,async file=>{
         const parsed=videos.find(video=>video.id===file.id);
@@ -481,11 +530,114 @@ export async function buildScanApiResponse(
     }
     return event;
   }));
+
+  const videoCandidateList = anchorCandidates.filter((c) => c.kind === 'video');
+  const videoEvents = (await Promise.all(videoCandidateList.map(async (candidate): Promise<ScanEvent | null> => {
+    const video = videos.find((item) => item.id === candidate.mediaId);
+    const source = video ? index.getMediaById(video.id) : null;
+    if (!video || !source) return null;
+    if (!video.capturedAt || !video.durationMs || video.durationMs <= 0) {
+      warnings.push(`${video.name}：未能确认录像起始时间或时长，请校准时间起点后重试。`);
+      return null;
+    }
+    const durationSeconds = roundSeconds(video.durationMs);
+    const offsetSeconds = clampVideoOffset(candidate.eventOffsetSeconds, durationSeconds);
+    const eventAt = new Date(video.capturedAt.getTime() + offsetSeconds * 1000);
+    const eventTimeIso = eventAt.toISOString();
+    const fingerprint = index.fingerprint(source);
+    let track = embeddedTracks.get(video.id);
+    if (!track) {
+      track = readEmbeddedGpsTrack(video.path);
+      embeddedTracks.set(video.id, track);
+    }
+    const [dailyGps, embeddedTrack] = await Promise.all([
+      recorderGpsAtTime(video.path, scan.root, eventAt, { timeZone, tracks: gpsTracks, device: options.device }).catch(() => null),
+      track,
+    ]);
+    const trackGps = gpsAtTime(embeddedTrack, eventAt);
+    const candidates: GpsCandidate[] = [
+      ...(dailyGps ? [{ gps: dailyGps, source: 'GPS 日轨迹插值' }] : []),
+      ...(trackGps ? [{ gps: trackGps, source: '视频 GPS 轨迹插值' }] : []),
+      ...(video.gps ? [{ gps: video.gps, source: '视频 GPS 标签（静态位置，需核对）' }] : []),
+    ];
+    const gps = dailyGps ?? trackGps ?? video.gps ?? undefined;
+    const gpsSource: ScanEvent['gpsSource'] = dailyGps ? 'gps-dat' : trackGps ? 'video-track' : video.gps ? 'video-tag' : undefined;
+    const chain = await contextChain(source, { startTime: video.capturedAt.toISOString(), durationSeconds }, eventTimeIso, indexedVideos, async (file) => {
+      const parsed = videos.find((item) => item.id === file.id);
+      if (!parsed?.capturedAt || !parsed.durationMs) throw new Error('视频时间不可用。');
+      return { startTime: parsed.capturedAt.toISOString(), durationSeconds: parsed.durationMs / 1000 };
+    }, file => index.fingerprint(file), options.device);
+    const relatedVideos: ScanEventVideo[] = chain.sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime)).map((item) => {
+      const relVideo = videos.find((v) => v.id === item.id)!;
+      return {
+        id: item.id,
+        fingerprint: item.fingerprint,
+        startTime: item.startTime,
+        timestampSource: relVideo.timestampSource,
+        durationSeconds: item.durationSeconds,
+        name: relVideo.name,
+        relativePath: relVideo.relativePath,
+        streamUrl: streamUrl(relVideo.id),
+      };
+    });
+    const scanVideo: ScanEventVideo = {
+      fingerprint,
+      id: video.id,
+      name: video.name,
+      relativePath: video.relativePath,
+      streamUrl: streamUrl(video.id),
+      durationSeconds,
+      startTime: video.capturedAt.toISOString(),
+      timestampSource: video.timestampSource,
+    };
+    index.syncCaseHistory(video.id, false, {
+      anchorKind: 'video',
+      anchorOffsetSeconds: offsetSeconds,
+      anchorReason: candidate.reason,
+    });
+    const sourceKey = index.reviewSourceKey(video.id, video.id, timeOffsetMs / 1000);
+    return {
+      anchorKind: 'video',
+      anchorReason: candidate.reason,
+      id: video.id,
+      ignored: index.isEventIgnored(video.id),
+      sourceKey,
+      review: index.getReview(video.id) ?? undefined,
+      relatedVideos,
+      originalPhotoTime: null,
+      timeOffsetSeconds: roundSeconds(timeOffsetMs),
+      eventTime: eventTimeIso,
+      eventTimeSource: video.timestampSource,
+      ...(gps ? { gps, gpsSource } : {}),
+      gpsCandidates: candidates,
+      photo: {
+        id: video.id,
+        name: video.name,
+        relativePath: video.relativePath,
+        streamUrl: frameThumbStreamUrl(video.id, fingerprint, offsetSeconds),
+      },
+      match: {
+        video: scanVideo,
+        eventOffsetSeconds: offsetSeconds,
+        deltaSeconds: 0,
+        score: 1,
+        reasons: [candidate.label ?? '视频锚点'],
+      },
+    };
+  }))).filter((item): item is ScanEvent => item !== null);
+
+  const events = [...photoEvents, ...videoEvents];
   events.sort((left, right) => left.eventTime.localeCompare(right.eventTime));
 
   const matched = events.filter(event=>event.match&&event.match.eventOffsetSeconds>=0&&event.match.eventOffsetSeconds<event.match.video.durationSeconds).length;
-  for(const event of events)if(event.match&&(event.match.eventOffsetSeconds<0||event.match.eventOffsetSeconds>=event.match.video.durationSeconds))warnings.push(`${event.photo.name}：仅找到附近候选，事件不在该视频内，请检查缺失片段或校准时间。`);
+  for(const event of events)if(event.anchorKind !== 'video' && event.match&&(event.match.eventOffsetSeconds<0||event.match.eventOffsetSeconds>=event.match.video.durationSeconds))warnings.push(`${event.photo.name}：仅找到附近候选，事件不在该视频内，请检查缺失片段或校准时间。`);
   return {
+    ...(options.anchorPluginRef ? { anchorPlugin: options.anchorPluginRef } : {}),
+    anchorStats: {
+      photos: scan.counts.photos,
+      lockedVideos: lockedVideosCount,
+      totalVideos: scan.counts.videos,
+    },
     root: scan.root,
     stats: {
       photos: scan.counts.photos,

@@ -5,6 +5,7 @@ export const offlineMaterialId = 'builtin.platform.offline';
 export const offlineMaterialSpec: PlatformMaterialSpec = {
   channel: 'offline',
   requireReadablePlate: false,
+  requireGps: false,
   maxBytes: null,
   maxFps: 30,
   codecs: ['h264', 'hevc'],

@@ -9,6 +9,9 @@ const project=process.cwd();
 const pluginFiles = {
   'builtin.source.vantrue': ['source-vantrue', 'lib/media/date.ts', 'lib/media/gps-dat.ts', 'lib/plugins/source-policy.ts'],
   'builtin.source.generic': ['source-generic', 'lib/media/date.ts', 'lib/plugins/source-policy.ts'],
+  'builtin.anchor.photo': ['anchor-photo'],
+  'builtin.anchor.locked-video': ['anchor-locked-video'],
+  'builtin.anchor.all-videos': ['anchor-all-videos', 'plugins/builtin/anchor-locked-video/index.ts'],
   'builtin.platform.offline': ['platform-offline', 'lib/export/case-summary.ts'],
   'builtin.geo.amap': ['geo-amap', 'lib/recognition/map-roads.ts', 'lib/recognition/location-fields.ts'],
   'builtin.geo.apple': ['geo-apple', 'scripts/reverse-geocode-json.swift'],

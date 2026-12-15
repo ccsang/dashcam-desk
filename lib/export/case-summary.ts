@@ -245,8 +245,8 @@ export interface OfflineReporterSettings {
 export const defaultOfflineReporterSettings: OfflineReporterSettings = {
   name: '',
   phone: '',
-  region: 'shenzhen',
-  channel: '三长信箱',
+  region: 'other',
+  channel: '12345 政务服务便民热线',
   customChannel: '',
 };
 
@@ -281,12 +281,12 @@ export function parseOfflineReporterSettings(
   const raw = value as Record<string, unknown>;
   const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 100) : '';
   const phone = typeof raw.phone === 'string' ? raw.phone.trim().slice(0, 100) : '';
-  const regionRaw = typeof raw.region === 'string' ? raw.region : 'shenzhen';
+  const regionRaw = typeof raw.region === 'string' ? raw.region : 'other';
   const region: OfflineReportRegionId = OFFLINE_REPORT_REGIONS.some(
     (r) => r.id === regionRaw,
   )
     ? (regionRaw as OfflineReportRegionId)
-    : 'shenzhen';
+    : 'other';
   const validChannels = offlineRegionChannels(region);
   const channelRaw =
     typeof raw.channel === 'string' ? raw.channel.trim().slice(0, 100) : '';

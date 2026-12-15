@@ -56,6 +56,7 @@ export interface EventAnalysisInput {
   enableAi: boolean;
   sourceRoot?: string;
   sourceDevice?: SourceDevice;
+  defaultRegionPrefix?: string;
   plateCoordinator?: PlateRecognitionCoordinator;
   judgment?: JudgmentAdapter | null;
   aiMediaMode?: 'frames'|'proxy';
@@ -257,7 +258,12 @@ function normalizePlateSerial(value: string): string {
   return value.replace(/O/gu, '0');
 }
 
-export function plateCandidates(results: readonly VisionResult[], offsetByPath: ReadonlyMap<string, number>,cropByPath:ReadonlyMap<string,NormalizedBox>): PlateCandidate[] {
+export function plateCandidates(
+  results: readonly VisionResult[],
+  offsetByPath: ReadonlyMap<string, number>,
+  cropByPath: ReadonlyMap<string, NormalizedBox>,
+  defaultRegionPrefix?: string,
+): PlateCandidate[] {
   const candidates: PlateCandidate[] = [];
   for (const result of results) {
     for (const observation of result.observations) {
@@ -289,13 +295,15 @@ export function plateCandidates(results: readonly VisionResult[], offsetByPath: 
       }
 
       // Apple Vision can confuse the first Chinese province glyph on a small plate.
-      // Keep this as a low-confidence candidate and mark the inferred prefix explicitly.
-      const local = cleaned.match(/^[QS8]?B([A-Z0-9]{5,6})$/u);
+      // Only infer when the user explicitly configured a regional plate prefix (never hardcode a city).
+      const regionPrefixRaw = (result.defaultRegionPrefix ?? defaultRegionPrefix ?? '').trim().toUpperCase().replace(/[·•.\-\s]/gu, '');
+      const validPrefix = /^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z]$/u.test(regionPrefixRaw) ? regionPrefixRaw : '';
+      const cityLetter = validPrefix ? regionPrefixRaw[1] : '';
+      const local = cityLetter ? cleaned.match(new RegExp(`^[QS8]?${cityLetter}([A-Z0-9]{5,6})$`, 'u')) : null;
       const localSerial = local ? normalizePlateSerial(local[1]) : '';
       const allowPrefix = result.allowPrefixInference ?? (!result.engine || result.engine === 'vision');
-      const regionPrefix = result.defaultRegionPrefix ?? '粤B';
-      if (allowPrefix && local && (localSerial.match(/\d/gu)?.length ?? 0) >= 2) {
-        candidates.push({ pluginId:result.pluginId, engine:result.engine ?? 'vision', text: `${regionPrefix}·${localSerial}`, rawText: observation.text, confidence: observation.confidence * 0.65, frameOffsetSeconds: offsetByPath.get(result.path) ?? null, bbox, bboxCoordinateSystem:'source-normalized-top-left', inferredPrefix: true });
+      if (validPrefix && allowPrefix && local && (localSerial.match(/\d/gu)?.length ?? 0) >= 2) {
+        candidates.push({ pluginId:result.pluginId, engine:result.engine ?? 'vision', text: `${validPrefix}·${localSerial}`, rawText: observation.text, confidence: observation.confidence * 0.65, frameOffsetSeconds: offsetByPath.get(result.path) ?? null, bbox, bboxCoordinateSystem:'source-normalized-top-left', inferredPrefix: true });
       }
     }
   }
@@ -436,17 +444,30 @@ export async function analyzeEvent(input: EventAnalysisInput, onProgress?: (prog
     }
     if(roadPlan.missingSeconds.length)warnings.push(`路牌窗口缺少或重叠的上下文时刻：${roadPlan.missingSeconds.join('、')} 秒。`);
     mark('roadExtraction');
-    const visionPaths = [input.photoPath, ...frames.visionPaths, ...roadPaths];
+    const isVideoAnchor = /\.(?:mp4|mov|mkv|avi|ts|mts|m4v)$/iu.test(input.photoPath);
+    let anchorImagePath: string | null = isVideoAnchor ? null : input.photoPath;
+    if (isVideoAnchor) {
+      const anchorFrameOut = join(directory, 'anchor-frame.jpg');
+      try {
+        const extractedAnchor = await exactFrame(input.videoPath, input.eventOffsetSeconds);
+        await writeFile(anchorFrameOut, extractedAnchor.jpeg);
+        anchorImagePath = anchorFrameOut;
+      } catch {
+        // Fallback: rely on sampled scene/full frames if direct anchor extraction fails.
+      }
+    }
+    const anchorPaths = anchorImagePath ? [anchorImagePath] : [];
+    const visionPaths = [...anchorPaths, ...frames.visionPaths, ...roadPaths];
     onProgress?.({label:'识别画面文字与车牌'});
     const reads = await (input.plateCoordinator ?? new PlateRecognitionCoordinator(legacyRecognizers())).sampled({
-      scene: visionPaths, full: [input.photoPath, ...frames.fullPaths], signal: input.signal,
+      scene: visionPaths, full: [...anchorPaths, ...frames.fullPaths], signal: input.signal,
       onStats: (stage, stats) => recordCache(stage)(stats),
     });
     const vision = reads.results;
     warnings.push(...reads.warnings);
     mark('visionOcr');
     mark('plateOcr');
-    const overlay = overlayEventTime(vision.filter((item) => item.path === input.photoPath));
+    const overlay = anchorImagePath ? overlayEventTime(vision.filter((item) => item.path === anchorImagePath)) : null;
     onProgress?.({label:'核对道路位置'});
     const [geocodedLocation, direction] = await Promise.all([
       locationPromise,
@@ -470,7 +491,7 @@ export async function analyzeEvent(input: EventAnalysisInput, onProgress?: (prog
         const sample=samples.find(item=>input.eventOffsetSeconds+item.relativeSeconds===candidate.frameOffsetSeconds);
         return sample?{...candidate,sourceVideoId:sample.video.id,sourceFingerprint:sample.video.fingerprint,frameOffsetSeconds:sample.offsetSeconds,frameTime:new Date(Date.parse(input.eventTime)+sample.relativeSeconds*1000).toISOString()}:candidate;
       };
-    const anchoredPlates = plateCandidates(vision, frames.offsetByPath,frames.cropByPath).map(bindSource);
+    const anchoredPlates = plateCandidates(vision, frames.offsetByPath, frames.cropByPath, input.defaultRegionPrefix).map(bindSource);
     const localizedPlates = plateRegions(vision,frames.offsetByPath,frames.cropByPath).map(bindSource);
     let ai: Awaited<ReturnType<JudgmentAdapter['judgeFrames']>> = null;
     let aiMedia:EventAnalysisResult['aiMedia'];
@@ -525,7 +546,7 @@ export async function analyzeEvent(input: EventAnalysisInput, onProgress?: (prog
     for(const path of frames.scenePaths) {
       const offset=frames.offsetByPath.get(path)!;
       try {
-        const candidates=plateCandidates(vision.filter(item=>frames.offsetByPath.get(item.path)===offset),frames.offsetByPath,frames.cropByPath);
+        const candidates=plateCandidates(vision.filter(item=>frames.offsetByPath.get(item.path)===offset),frames.offsetByPath,frames.cropByPath, input.defaultRegionPrefix);
         frameQuality.push(scoreFrame(offset,await measureFrame(path),supportedPlateConfidence(candidates)));
       }catch{warnings.push(`第 ${offset} 秒清晰度评估失败，可手工选图。`);}
     }
@@ -652,7 +673,7 @@ export async function analyzeSelectedEvidence(input: EventAnalysisInput, progres
     mark('visionOcr');mark('plateOcr');
     result.plates=extracted.flatMap(({frame,source,images})=>{
       const paths=new Set([...images.visionPaths,...images.fullPaths]);
-      return plateCandidates(vision.filter(x=>paths.has(x.path)),images.offsetByPath,images.cropByPath).map(p=>({...p,sourceVideoId:source.id,sourceFingerprint:source.fingerprint,frameOffsetSeconds:frame.offsetSeconds,frameTime:new Date(Date.parse(source.startTime)+frame.offsetSeconds*1000).toISOString()}));
+      return plateCandidates(vision.filter(x=>paths.has(x.path)),images.offsetByPath,images.cropByPath,input.defaultRegionPrefix).map(p=>({...p,sourceVideoId:source.id,sourceFingerprint:source.fingerprint,frameOffsetSeconds:frame.offsetSeconds,frameTime:new Date(Date.parse(source.startTime)+frame.offsetSeconds*1000).toISOString()}));
     });
     result.evidenceKey=evidenceAnalysisKey(frames);
     result.frameOffsetsSeconds=frames.map(f=>f.offsetSeconds);
@@ -682,7 +703,7 @@ export async function analyzeSelectedEvidence(input: EventAnalysisInput, progres
 }
 
 /** Only recognizes plates; never changes the selected vehicle, location or evidence. */
-export async function recognizePlateRange(videos:AnalysisVideo[],segments:PlateCoverage[],onProgress?:(value:AnalysisProgress)=>void, coordinator = new PlateRecognitionCoordinator(legacyRecognizers()), signal?: AbortSignal) {
+export async function recognizePlateRange(videos:AnalysisVideo[],segments:PlateCoverage[],onProgress?:(value:AnalysisProgress)=>void, coordinator = new PlateRecognitionCoordinator(legacyRecognizers()), signal?: AbortSignal, defaultRegionPrefix?: string) {
   const plan=plateRangeSamples(segments);
   if(!plan.length||plan.length>180)throw Error('单次请选择不超过 180 秒的视频区间。');
   const directory=await mkdtemp(join(tmpdir(),'dashcam-desk-plates-'));
@@ -710,7 +731,7 @@ export async function recognizePlateRange(videos:AnalysisVideo[],segments:PlateC
     const plates=extracted.flatMap(({sample,frames})=>{
       const paths=new Set([...frames.visionPaths,...frames.fullPaths]);
       const source=videos.find(v=>v.id===sample.videoId)!;
-      return plateCandidates(vision.filter(item=>paths.has(item.path)),frames.offsetByPath,frames.cropByPath).map(plate=>({...plate,
+      return plateCandidates(vision.filter(item=>paths.has(item.path)),frames.offsetByPath,frames.cropByPath,defaultRegionPrefix).map(plate=>({...plate,
         sourceVideoId:sample.videoId,sourceFingerprint:sample.fingerprint,
         frameTime:new Date(Date.parse(source.startTime)+(plate.frameOffsetSeconds??sample.offsetSeconds)*1000).toISOString()}));
     });

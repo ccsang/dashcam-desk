@@ -22,6 +22,7 @@ const configField = object({
 const materialSpecSchema = object({
   channel: {...text(48), pattern: '^[a-z0-9][a-z0-9_-]{0,47}$'},
   requireReadablePlate: {type: 'boolean'},
+  requireGps: {type: 'boolean'},
   maxBytes: {type: ['integer', 'null'], minimum: 100_000, maximum: 10_000_000_000},
   maxFps: {type: 'integer', minimum: 1, maximum: 120},
   maxDurationSeconds: {type: 'number', minimum: 1, maximum: 3600},
@@ -79,7 +80,7 @@ const validate = ajv.compile<DesktopPluginManifest>(object({
   access: {enum: ['public', 'licensed']},
   licenseUrl: text(256),
   binary: binaryMapSchema,
-  provides: {...list({enum: extensionPoints}, 6), minItems: 1},
+  provides: {...list({enum: extensionPoints}, 7), minItems: 1},
   requires: {type: 'object', maxProperties: 16, propertyNames: {pattern: ID_PATTERN.source}, additionalProperties: {...text(30), pattern: range.source}},
   defaultPriority: {type: 'integer', minimum: 0, maximum: 10_000},
   allowedOrigins: list(text(256), 8), secretSlots: list(object({key: {type: 'string', pattern: keyPattern}, label: text(80), required: {type: 'boolean'}}, ['key', 'label']), 8),
@@ -173,9 +174,9 @@ export function validateManifest(
     } else if (
       value.runtime !== 'quickjs-wasm' ||
       !value.entry ||
-      value.provides.some(point => !['source.device@1', 'platform.material@1', 'geo.provider@1', 'plate.recognizer@1'].includes(point))
+      value.provides.some(point => !['source.device@1', 'event.anchor@1', 'platform.material@1', 'geo.provider@1', 'plate.recognizer@1'].includes(point))
     ) {
-      throw new Error('本地包只允许 QuickJS 设备、平台规则、地理和车牌插件。');
+      throw new Error('本地包只允许 QuickJS 设备、锚点、平台规则、地理和车牌插件。');
     }
   }
   if (value.licenseUrl) publicHttpsOrigin(new URL(value.licenseUrl).origin, allowLoopbackForTest);

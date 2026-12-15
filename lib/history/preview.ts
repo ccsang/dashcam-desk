@@ -76,6 +76,37 @@ export async function openHistoryPreview(
   throw new Error('预览记录不存在。');
 }
 
+export async function openHistoryPreviewOrVideoFrame(
+  index: MediaIndex,
+  caseId: string,
+  previewKey: string,
+  captureFrame: (video: import('../storage/media-index.ts').IndexedMediaFile, offsetSeconds: number) => Promise<Buffer>,
+): Promise<HistoryPreviewFile> {
+  try {
+    return await openHistoryPreview(index, caseId, previewKey);
+  } catch (error) {
+    if (previewKey !== 'thumbnail' && previewKey !== 'photo') throw error;
+    const row = index.getHistoryCase(caseId);
+    const media = row ? index.getMediaById(row.eventId) : null;
+    if (!row || !media || media.kind !== 'video') throw error;
+    if (row.sourceFingerprint && index.fingerprint(media) !== row.sourceFingerprint) {
+      throw new Error('事件视频已变化。');
+    }
+    const meta = media.metadata as { durationMs?: unknown } | null;
+    const durationSeconds = typeof meta?.durationMs === 'number' && Number.isFinite(meta.durationMs)
+      ? meta.durationMs / 1000
+      : undefined;
+    const summaryOffset = typeof row.summary.anchorOffsetSeconds === 'number' && Number.isFinite(row.summary.anchorOffsetSeconds)
+      ? row.summary.anchorOffsetSeconds
+      : undefined;
+    const offset = summaryOffset ?? (durationSeconds && durationSeconds > 0 ? Math.min(15, Number((durationSeconds / 2).toFixed(2))) : 0);
+    const jpeg = await captureFrame(media, offset);
+    const cached = index.cacheVideoPreview(caseId, media, jpeg);
+    if (!cached) throw new Error('无法生成视频预览图。');
+    return cached;
+  }
+}
+
 export async function openExportEvidence(
   index: MediaIndex,
   caseId: string,

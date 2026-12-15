@@ -221,6 +221,53 @@ func (d *Desktop) ChooseDirectory(ctx context.Context, purpose string) (*string,
 	return &chosen, nil
 }
 
+func (d *Desktop) ChooseMediaFiles(ctx context.Context) ([]string, error) {
+	window, err := d.caller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	title, start := "选择行车记录仪视频或照片", ""
+	if d.channel != "production" {
+		title, start = "选择试用视频或照片", filepath.Join(d.profile, "workspace", "samples")
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:      window,
+		Title:       title,
+		DefaultPath: start,
+		ButtonLabel: "选择",
+		Multiple:    true,
+		Filters: []mygo.FileFilter{{
+			Name:       "行车记录仪素材",
+			Extensions: []string{"mp4", "mov", "mkv", "avi", "ts", "mts", "m4v", "jpg", "jpeg", "png"},
+		}},
+	})
+	if err != nil || len(paths) == 0 {
+		return []string{}, err
+	}
+	chosen := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		if !validAbsolutePath(raw) {
+			return nil, errors.New("请选择有效的绝对文件路径。")
+		}
+		info, statErr := os.Lstat(raw)
+		if statErr != nil {
+			return nil, statErr
+		}
+		if info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, errors.New("不能选择目录或符号链接作为媒体文件。")
+		}
+		actual, evalErr := filepath.EvalSymlinks(raw)
+		if evalErr != nil {
+			return nil, evalErr
+		}
+		if d.channel != "production" && !d.insideProfile(actual) {
+			return nil, errors.New("试用只允许选择试用资料内的文件。")
+		}
+		chosen = append(chosen, actual)
+	}
+	return chosen, nil
+}
+
 func (d *Desktop) ChoosePluginPackage(ctx context.Context, kind string) (*string, error) {
 	window, err := d.caller(ctx)
 	if err != nil {

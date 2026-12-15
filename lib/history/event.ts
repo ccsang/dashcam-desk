@@ -18,6 +18,10 @@ function streamUrl(id: string): string {
   return `/api/local/media/${encodeURIComponent(id)}`;
 }
 
+function framePreviewUrl(id: string, fingerprint: string, offsetSeconds: number): string {
+  return `/api/local/frame/${encodeURIComponent(id)}?source=${encodeURIComponent(fingerprint)}&offset=${encodeURIComponent(String(offsetSeconds))}`;
+}
+
 async function trustedIndexedFile(index: MediaIndex, id: string, kind: 'photo' | 'video'): Promise<boolean> {
   const file = index.getMediaById(id);
   if (!file || file.kind !== kind) return false;
@@ -52,7 +56,7 @@ async function sourceOnline(index: MediaIndex, row: HistoryStorageRow): Promise<
     }
   }
   const photo = index.getMediaById(row.eventId);
-  if (!photo || photo.kind !== 'photo' || !(await trustedIndexedFile(index, row.eventId, 'photo'))) return false;
+  if (!photo || (photo.kind !== 'photo' && photo.kind !== 'video') || !(await trustedIndexedFile(index, row.eventId, photo.kind))) return false;
 
   const reviewVideoIds = row.review
     ? [row.review.draft.videoId,
@@ -71,23 +75,41 @@ async function sourceOnline(index: MediaIndex, row: HistoryStorageRow): Promise<
 
 function minimalEvent(index: MediaIndex, row: HistoryStorageRow): ScanEvent | null {
   const photo = index.getMediaById(row.eventId);
-  if (!photo || photo.kind !== 'photo') return null;
+  if (!photo || (photo.kind !== 'photo' && photo.kind !== 'video')) return null;
   const metadata = photo.metadata && typeof photo.metadata === 'object'
-    ? photo.metadata as { capturedAt?: unknown; timestampSource?: unknown }
+    ? photo.metadata as { capturedAt?: unknown; timestampSource?: unknown; durationMs?: unknown }
     : null;
   const review = row.review;
+  const summaryOffset = typeof row.summary.anchorOffsetSeconds === 'number' && Number.isFinite(row.summary.anchorOffsetSeconds)
+    ? row.summary.anchorOffsetSeconds
+    : undefined;
+  const durationSeconds = typeof metadata?.durationMs === 'number' && Number.isFinite(metadata.durationMs)
+    ? metadata.durationMs / 1000
+    : undefined;
+  const fallbackOffset = summaryOffset ?? (durationSeconds && durationSeconds > 0 ? Math.min(15, Number((durationSeconds / 2).toFixed(2))) : 0);
   const eventTime = review?.draft.eventTime
-    ?? (typeof metadata?.capturedAt === 'string' ? metadata.capturedAt : null)
+    ?? (photo.kind === 'photo'
+      ? (typeof metadata?.capturedAt === 'string' ? metadata.capturedAt : null)
+      : (typeof row.eventTime === 'string'
+        ? row.eventTime
+        : typeof metadata?.capturedAt === 'string'
+          ? new Date(Date.parse(metadata.capturedAt) + fallbackOffset * 1000).toISOString()
+          : null))
     ?? row.eventTime;
   if (!eventTime) return null;
+  const anchorReason = typeof row.summary.anchorReason === 'string' ? row.summary.anchorReason : undefined;
   return {
+    anchorKind: photo.kind,
+    ...(anchorReason ? { anchorReason } : {}),
     id: row.eventId,
     ignored: row.ignored,
     ...(review?.draft.sourceKey ? { sourceKey: review.draft.sourceKey } : {}),
     ...(review ? { review } : {}),
-    originalPhotoTime: review?.draft.originalPhotoTime
-      ?? (typeof metadata?.capturedAt === 'string' ? metadata.capturedAt : null)
-      ?? row.originalPhotoTime,
+    originalPhotoTime: photo.kind === 'photo'
+      ? (review?.draft.originalPhotoTime
+        ?? (typeof metadata?.capturedAt === 'string' ? metadata.capturedAt : null)
+        ?? row.originalPhotoTime)
+      : null,
     timeOffsetSeconds: review?.draft.timeOffsetSeconds ?? 0,
     eventTime,
     eventTimeSource: typeof metadata?.timestampSource === 'string'
@@ -97,7 +119,9 @@ function minimalEvent(index: MediaIndex, row: HistoryStorageRow): ScanEvent | nu
       id: photo.id,
       name: photo.name,
       relativePath: photo.relativePath,
-      streamUrl: streamUrl(photo.id),
+      streamUrl: photo.kind === 'video'
+        ? framePreviewUrl(photo.id, index.fingerprint(photo), fallbackOffset)
+        : streamUrl(photo.id),
     },
   };
 }
@@ -115,7 +139,7 @@ export async function reconstructHistoryEvent(
 ): Promise<ScanEvent | null> {
   if (!(await sourceOnline(index, row))) return null;
   const photo = index.getMediaById(row.eventId);
-  if (!photo || photo.kind !== 'photo' || !photo.rootPath) return null;
+  if (!photo || (photo.kind !== 'photo' && photo.kind !== 'video') || !photo.rootPath) return null;
   // Saved reviews already own the matched video, clocks and GPS. Reopening must
   // not run photo matching / embedded GPS extraction for the entire card again.
   if (row.review) {
@@ -137,7 +161,9 @@ export async function reconstructHistoryEvent(
     let candidates = draft.gpsCandidates ?? [];
     if (!gps) {
       // Recover only this case, at its saved event time; leave manual coordinates intact.
-      const photoGps = await exiftoolJson(photo.path, ['GPSLatitude', 'GPSLongitude']).then(gpsFromExiftool).catch(() => null);
+      const photoGps = photo.kind === 'photo'
+        ? await exiftoolJson(photo.path, ['GPSLatitude', 'GPSLongitude']).then(gpsFromExiftool).catch(() => null)
+        : null;
       const dailyGps = await recorderGpsAtTime(photo.path, photo.rootPath, new Date(draft.eventTime), {device});
       const trackGps = photoGps || dailyGps ? null : gpsAtTime(
         (await Promise.all(chain.map(item => readEmbeddedGpsTrack(index.getMediaById(item.id)!.path)))).flat()
@@ -155,19 +181,18 @@ export async function reconstructHistoryEvent(
         eventOffsetSeconds:(Date.parse(draft.eventTime)-Date.parse(timing.startTime))/1000,
         deltaSeconds:0,score:1,reasons:['已保存的研判素材']}};
   }
-  const files = [
-    photo,
-    ...index.listMediaByRoot(photo.rootPath).filter(file => file.kind === 'video'),
-  ];
-  if (files.length < 2) return null;
+  const otherVideos = index.listMediaByRoot(photo.rootPath).filter(file => file.kind === 'video' && file.id !== photo.id);
+  const files = [photo, ...otherVideos];
+  if (photo.kind === 'photo' && files.length < 2) return null;
+  if (files.length < 1) return null;
   const scan = {
     root: photo.rootPath,
     scanId: `history-${row.caseId}`,
     files: files.map(file => ({ ...file, change: 'unchanged' as const })),
     counts: {
       discovered: files.length,
-      photos: 1,
-      videos: files.length - 1,
+      photos: photo.kind === 'photo' ? 1 : 0,
+      videos: files.filter(file => file.kind === 'video').length,
       inserted: 0,
       updated: 0,
       unchanged: files.length,
@@ -181,10 +206,26 @@ export async function reconstructHistoryEvent(
   const offset = 0;
   try {
     const { buildScanApiResponse } = await import('../../vite/scan-events.ts');
+    const videoAnchorOffset = typeof row.summary.anchorOffsetSeconds === 'number' && Number.isFinite(row.summary.anchorOffsetSeconds)
+      ? row.summary.anchorOffsetSeconds
+      : undefined;
+    const videoAnchorReason = typeof row.summary.anchorReason === 'string' ? row.summary.anchorReason : 'video-anchor';
     const response: ScanApiResponse = await buildScanApiResponse(index, scan, {
       timeOffsetSeconds: offset,
       device,
       matchWindowSeconds: 90,
+      ...(photo.kind === 'video'
+        ? {
+            anchorDetector: {
+              detectAnchors: () => [{
+                kind: 'video',
+                mediaId: photo.id,
+                ...(videoAnchorOffset !== undefined ? { eventOffsetSeconds: videoAnchorOffset } : {}),
+                reason: videoAnchorReason,
+              }],
+            },
+          }
+        : {}),
     });
     const event = response.events.find(item => item.id === row.eventId);
     if (!event || !event.match) return null;

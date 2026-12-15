@@ -57,7 +57,7 @@ export function resolvedEvidenceOrigin(draft: Pick<ReviewDraft, 'evidence' | 'ev
 }
 
 /** Validate untrusted draft JSON while allowing unfinished/invalid times in drafts. */
-export function parseReviewDraft(value: unknown, options: {allowUnidentifiedPlate?:boolean} = {}): ReviewDraft {
+export function parseReviewDraft(value: unknown, options: {allowUnidentifiedPlate?:boolean; allowMissingGps?:boolean} = {}): ReviewDraft {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('复核内容格式错误。');
   const draft = value as ReviewDraft;
   if (typeof draft.sourceKey !== 'string' || !draft.sourceKey || draft.sourceKey.length > 300 ||
@@ -84,7 +84,7 @@ export function parseReviewDraft(value: unknown, options: {allowUnidentifiedPlat
     const timing = resolveReviewTiming({ eventTime: draft.eventTime, videoStartTime: draft.videoStartTime, videoDurationSeconds: draft.videoDurationSeconds });
     if (!timing.canExport) throw new Error('确认前请修正事件时间。');
     if ((!options.allowUnidentifiedPlate && !fields.plate.trim()) || !fields.road.trim() || !fields.violationType.trim()) throw new Error('确认前请填写车牌、道路和疑似违法类型。');
-    if (!draft.gps?.confirmed || !resolveReviewedGps(draft.gps)) throw new Error('确认前请核对有效 GPS 和坐标系。');
+    if (!options.allowMissingGps && (!draft.gps?.confirmed || !resolveReviewedGps(draft.gps))) throw new Error('确认前请核对有效 GPS 和坐标系。');
   }
   if (draft.gps && (typeof draft.gps.latitude !== 'string' || draft.gps.latitude.length > 40 || typeof draft.gps.longitude !== 'string' || draft.gps.longitude.length > 40 || !['WGS-84','GCJ-02'].includes(draft.gps.sourceCoordinateSystem) || typeof draft.gps.source !== 'string' || typeof draft.gps.confirmed !== 'boolean')) throw new Error('GPS 复核内容无效。');
   if(draft.exportRange!==undefined){const r=draft.exportRange;if(!r||!Number.isFinite(r.startSeconds)||!Number.isFinite(r.endSeconds)||r.startSeconds<0||r.endSeconds<=r.startSeconds||r.endSeconds>86400||!Array.isArray(r.sourceVideoIds)||!r.sourceVideoIds.length||r.sourceVideoIds.length>20||r.sourceVideoIds.some(id=>typeof id!=='string'||id.length>128))throw new Error('导出范围无效。');}

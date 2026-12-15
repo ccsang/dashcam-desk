@@ -48,6 +48,7 @@ export interface EvidenceDesktopApi {
   readClipboardImage: () => Promise<{mimeType:string;base64:string}|null>;
   saveCaseArchive: (ids:{caseId:string;exportId:string}) => Promise<{canceled:boolean;path?:string;cleanup?:{deletedBytes:number;deletedFiles:number;retained:string[]};cleanupError?:string}>;
   chooseDirectory: (purpose?: 'source' | 'credentials') => Promise<string | null>;
+  chooseMediaFiles?: () => Promise<string[]>;
   openPrivacySettings: () => Promise<void>;
   getPreferences: () => Promise<{
     directory?: string;

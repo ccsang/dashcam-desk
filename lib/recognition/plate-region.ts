@@ -87,6 +87,7 @@ export async function recognizePlateRegion(
   options: {
     signal?: AbortSignal;
     target?: boolean;
+    defaultRegionPrefix?: string;
     auxiliary?: typeof readAuxiliaryPlate;
     coordinator?: PlateRecognitionCoordinator;
     recognize?: (paths: string[], engine: string) => Promise<VisionResult[]>;
@@ -150,14 +151,14 @@ export async function recognizePlateRegion(
       if (options.auxiliary) {
         const read = await options.auxiliary(original, boxes, signal);
         return {available: read.available, warnings: read.available ? [] : ['局部补读暂不可用，已保留原候选。'],
-          candidates: plateCandidates(read.results, new Map([[original, frame.offsetSeconds]]), new Map()), attempts: [] as PluginRef[]};
+          candidates: plateCandidates(read.results, new Map([[original, frame.offsetSeconds]]), new Map(), options.defaultRegionPrefix), attempts: [] as PluginRef[]};
       }
       if (!plugins.length) return {available: false, warnings: ['当前没有可用的定向补读插件。'], candidates: [], attempts: [] as PluginRef[]};
       const crops = await Promise.all(boxes.map((target, index) => cropFrame(target, `target-${index}.jpg`)));
       const paths = crops.map(crop => crop.path);
       const geometry = new Map(crops.map(crop => [crop.path, crop.crop]));
       const read = await coordinator.stage('target-refine', paths, {crops: geometry, explicit: true, signal}, {path: original, boxes});
-      return {...read, candidates: plateCandidates(read.results, new Map([original, ...paths].map(path => [path, frame.offsetSeconds])), geometry)};
+      return {...read, candidates: plateCandidates(read.results, new Map([original, ...paths].map(path => [path, frame.offsetSeconds])), geometry, options.defaultRegionPrefix)};
     }
     const base = {videoId: video.id, sourceFingerprint: video.fingerprint, requestedOffsetSeconds: offset, offsetSeconds: frame.offsetSeconds};
     if (options.target) {
@@ -174,7 +175,7 @@ export async function recognizePlateRegion(
     const extra = await refine(boxes);
     signal?.throwIfAborted();
     return {...base, box: crop, auxiliaryAvailable: extra.available, warnings: [...read.warnings, ...extra.warnings],
-      candidates: bind(plateCandidates(read.results, offsets, crops).concat(extra.candidates)), platePlugins: [...read.attempts, ...extra.attempts]};
+      candidates: bind(plateCandidates(read.results, offsets, crops, options.defaultRegionPrefix).concat(extra.candidates)), platePlugins: [...read.attempts, ...extra.attempts]};
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

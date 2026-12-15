@@ -50,6 +50,7 @@ import { assertDesktopTestPath } from '../runtime/desktop-test.ts';
 export const neutralPlatformMaterial: PlatformMaterial = {
   channel: 'local',
   requireReadablePlate: true,
+  requireGps: false,
   evidenceRoles: ['before', 'during', 'after'],
   maxBytes: null,
   maxFps: 30,
@@ -235,22 +236,26 @@ export async function exportCase(
   options.onProgress?.('校验源素材');
   const photo = index.getReviewPhoto(input.photoId, input.videoId);
   const video = index.getMediaById(input.videoId);
-  if (!photo || photo.kind !== 'photo')
+  if (!photo || (photo.kind !== 'photo' && photo.kind !== 'video'))
     throw new Error('Indexed event photo was not found.');
   if (!video || video.kind !== 'video')
     throw new Error('Indexed source video was not found.');
   await Promise.all([trustedFile(photo), trustedFile(video)]);
 
+  const offlineReferralPreview = index.getOfflineReferral(input.photoId);
+  const effectiveMaterial = options.material ?? (offlineReferralPreview ? offlineMaterial : neutralPlatformMaterial);
+  const requireGps = effectiveMaterial.requireGps ?? true;
   const eventTime = new Date(input.eventTime);
-  if (
-    !input.gps ||
-    !Number.isFinite(input.gps.latitude) ||
-    Math.abs(input.gps.latitude) > 90 ||
-    !Number.isFinite(input.gps.longitude) ||
-    Math.abs(input.gps.longitude) > 180
-  )
+  const hasValidGps = Boolean(
+    input.gps &&
+    Number.isFinite(input.gps.latitude) &&
+    Math.abs(input.gps.latitude) <= 90 &&
+    Number.isFinite(input.gps.longitude) &&
+    Math.abs(input.gps.longitude) <= 180,
+  );
+  if (requireGps && !hasValidGps)
     throw new Error('缺少有效 GPS，无法生成可提交证据。');
-  const exportGps = input.gps;
+  const exportGps = hasValidGps ? input.gps : undefined;
   if (!Number.isFinite(eventTime.getTime()))
     throw new Error('Event time is invalid.');
   const eventOffset = finite(
@@ -705,14 +710,14 @@ export async function exportCase(
         },
         photoCapturedAt: input.originalPhotoTime ?? (photo.metadata as {capturedAt?:string} | null)?.capturedAt ?? eventTime.toISOString(),
         photoReferenceTime: eventTime.toISOString(),
-        gps: input.gps ?? null,
+        gps: exportGps ?? null,
         gpsSource: input.gpsSource ?? null,
         gpsUtcTime: null,
         gpsUtcTimeStatus: 'not-verified-omitted-from-exif',
-        gpsRaw: input.gpsReview ?? input.gps,
+        gpsRaw: input.gpsReview ?? exportGps ?? null,
         gpsCandidates: input.gpsCandidates ?? [],
-        gpsForMap: wgs84ToGcj02(input.gps.latitude, input.gps.longitude),
-        ...(options.material ? {platformCoordinateSystem: material.coordinates, gpsForPlatform:
+        gpsForMap: exportGps ? wgs84ToGcj02(exportGps.latitude, exportGps.longitude) : null,
+        ...(options.material && exportGps ? {platformCoordinateSystem: material.coordinates, gpsForPlatform:
           material.coordinates === 'BD-09'
             ? (() => { const gcj = wgs84ToGcj02(exportGps.latitude, exportGps.longitude); return gcj02ToBd09(gcj.latitude, gcj.longitude); })()
             : material.coordinates === 'GCJ-02' ? wgs84ToGcj02(exportGps.latitude, exportGps.longitude) : exportGps} : {}),
@@ -820,7 +825,7 @@ export async function exportCase(
         maxVideoBytes !== null
           ? `导出视频小于 ${formatVideoLimitMb(maxVideoBytes)}。请播放实际文件核对车牌、标线和前后过程。`
           : '当前规则未限制视频体积。请播放实际文件核对车牌、标线和前后过程。',
-        '照片时间和GPS已回读校验。',
+        exportGps ? '照片时间和GPS已回读校验。' : '证据图拍摄时间已回读校验（未写入 GPS）。',
       ],
       summary,
     };

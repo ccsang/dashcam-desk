@@ -1,5 +1,5 @@
 import { lstat, opendir, realpath } from 'node:fs/promises';
-import { basename, extname, join, relative, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assertDesktopTestPath } from '../runtime/desktop-test.ts';
 
@@ -22,6 +22,11 @@ const SUPPORTED_MEDIA = new Map<string, SupportedMediaType>([
   ['png', { kind: 'photo', mimeType: 'image/png' }],
   ['mp4', { kind: 'video', mimeType: 'video/mp4' }],
   ['mov', { kind: 'video', mimeType: 'video/quicktime' }],
+  ['mkv', { kind: 'video', mimeType: 'video/x-matroska' }],
+  ['avi', { kind: 'video', mimeType: 'video/x-msvideo' }],
+  ['ts', { kind: 'video', mimeType: 'video/mp2t' }],
+  ['mts', { kind: 'video', mimeType: 'video/mp2t' }],
+  ['m4v', { kind: 'video', mimeType: 'video/mp4' }],
 ]);
 
 const DEFAULT_EXCLUDED_DIRECTORIES = new Set(['output', 'cases']);
@@ -254,6 +259,123 @@ export async function scanMediaDirectory(
   }
 }
 
+function commonParentDirectory(dirs: readonly string[]): string {
+  if (!dirs.length) throw new Error('至少需要选择一个媒体文件。');
+  const split = dirs.map(dir => normalizeAbsolutePath(dir).split(sep));
+  const first = split[0];
+  let prefixLength = first.length;
+  for (const parts of split.slice(1)) {
+    let index = 0;
+    while (index < prefixLength && index < parts.length && parts[index] === first[index]) index++;
+    prefixLength = index;
+  }
+  const joined = first.slice(0, prefixLength).join(sep);
+  if (!joined || (sep === '\\' && !/^[A-Za-z]:/u.test(joined))) {
+    if (sep === '\\') throw new Error('所选多个文件必须位于同一磁盘分卷下。');
+    return sep;
+  }
+  return joined;
+}
+
+/**
+ * Index explicitly selected files (e.g. one or more dashcam clips) without
+ * scanning or pruning sibling entries under their common directory.
+ */
+export async function scanMediaFiles(
+  index: MediaIndex,
+  rawFilePaths: readonly string[],
+  options: MediaScannerOptions = {},
+): Promise<MediaScanResult> {
+  throwIfAborted(options.signal);
+  if (!rawFilePaths.length) throw new Error('请至少选择一个视频或照片文件。');
+  const resolvedPaths: string[] = [];
+  for (const raw of rawFilePaths) {
+    throwIfAborted(options.signal);
+    const normalized = normalizeAbsolutePath(raw);
+    await assertDesktopTestPath(normalized);
+    const info = await lstat(normalized);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      throw new Error(`所选文件不可用或不是常规文件：${basename(normalized)}`);
+    }
+    resolvedPaths.push(normalizeAbsolutePath(await realpath(normalized)));
+  }
+  const uniquePaths = [...new Set(resolvedPaths)];
+  const root = commonParentDirectory(uniquePaths.map(filePath => dirname(filePath)));
+  await assertDesktopTestPath(root);
+
+  const scanId = index.beginScan(root, randomUUID());
+  const warnings: string[] = [];
+  const files: ScannedMediaFile[] = [];
+  const counts: MediaScanCounts = {
+    discovered: 0,
+    photos: 0,
+    videos: 0,
+    inserted: 0,
+    updated: 0,
+    unchanged: 0,
+    removed: 0,
+    skippedSymlinks: 0,
+    skippedDirectories: 0,
+    skippedUnsupported: 0,
+  };
+
+  try {
+    for (const filePath of uniquePaths) {
+      throwIfAborted(options.signal);
+      const name = basename(filePath);
+      if (name.startsWith('._')) {
+        counts.skippedUnsupported += 1;
+        continue;
+      }
+      const extension = extname(name).slice(1).toLocaleLowerCase('en-US');
+      const mediaType = SUPPORTED_MEDIA.get(extension);
+      if (!mediaType) {
+        counts.skippedUnsupported += 1;
+        warnings.push(`${name}: 不支持的媒体格式。`);
+        continue;
+      }
+      const entryStat = await lstat(filePath);
+      const result = index.upsertMediaFile({
+        path: filePath,
+        rootPath: root,
+        relativePath: portableRelativePath(root, filePath),
+        name,
+        extension,
+        kind: mediaType.kind,
+        mimeType: mediaType.mimeType,
+        size: entryStat.size,
+        mtimeMs: entryStat.mtimeMs,
+        scanId,
+      }, { history: false });
+      const scannedFile: ScannedMediaFile = {
+        ...result.file,
+        change: result.change,
+      };
+      files.push(scannedFile);
+      counts.discovered += 1;
+      counts[mediaType.kind === 'photo' ? 'photos' : 'videos'] += 1;
+      counts[result.change] += 1;
+      await options.onFile?.(scannedFile);
+    }
+
+    counts.removed = index.finishScan({
+      scanId,
+      rootPath: root,
+      status: warnings.length === 0 ? 'complete' : 'partial',
+      discovered: counts.discovered,
+      inserted: counts.inserted,
+      updated: counts.updated,
+      unchanged: counts.unchanged,
+      warnings,
+      pruneMissing: false,
+    });
+    return { root, scanId, files, counts, warnings };
+  } catch (error) {
+    index.failScan(root, scanId, error);
+    throw error;
+  }
+}
+
 /** Coalesces concurrent requests for the same normalized root. */
 export class MediaScanner {
   private readonly activeScans = new Map<string, Promise<MediaScanResult>>();
@@ -275,6 +397,13 @@ export class MediaScanner {
     });
     this.activeScans.set(key, scan);
     return scan;
+  }
+
+  scanFiles(
+    filePaths: readonly string[],
+    options: MediaScannerOptions = {},
+  ): Promise<MediaScanResult> {
+    return scanMediaFiles(this.index, filePaths, options);
   }
 }
 

@@ -163,7 +163,7 @@ export function parseLocationSearch(value: unknown): LocationSearchChoice[] {
 export const amapPluginId = 'builtin.geo.amap';
 export const amapSecretSlot = 'amap_web_key';
 const origin = 'https://restapi.amap.com';
-const settings = {city: '440300', citylimit: true, radius: 500, roadlevel: 0};
+const settings = {city: '', citylimit: false, radius: 500, roadlevel: 0};
 
 class AmapError extends Error {}
 export function amapGeoProvider(key: string | undefined, config: Partial<typeof settings> = {}, request: typeof fetch = fetch): GeoProvider {
@@ -200,8 +200,12 @@ export function amapGeoProvider(key: string | undefined, config: Partial<typeof 
       return amapLocationFromRegeocode(payload.regeocode);
     },
     async placeSearch({query}) {
-      return parseLocationSearch(await call('/v3/place/text', {keywords: query, city, citylimit: String(citylimit),
-        offset: '10', page: '1', extensions: 'base', output: 'JSON'}));
+      const trimmedCity = typeof city === 'string' ? city.trim() : '';
+      return parseLocationSearch(await call('/v3/place/text', {
+        keywords: query,
+        ...(trimmedCity ? {city: trimmedCity, citylimit: String(citylimit)} : {}),
+        offset: '10', page: '1', extensions: 'base', output: 'JSON',
+      }));
     },
   };
 }
@@ -211,7 +215,7 @@ export function createAmapPlugin(request?: typeof fetch): PluginDefinition {
       provides: ['geo.provider@1'], defaultPriority: 1, capabilities: ['reverse-geocode', 'place-search'], coordinateSystem: 'GCJ-02',
       allowedOrigins: [origin], needsNetwork: true, secretSlots: [{key: amapSecretSlot, label: '高德 Web 服务 Key', required: true}],
       configSchema: {type: 'object', additionalProperties: false, properties: {
-        city: {type: 'string', title: '搜索城市编码', default: settings.city, pattern: '^[0-9]{2,6}$'},
+        city: {type: 'string', title: '搜索城市编码', default: settings.city, pattern: '^(?:|[0-9]{2,6})$'},
         citylimit: {type: 'boolean', title: '仅搜索该城市', default: settings.citylimit},
         radius: {type: 'integer', title: '反查半径（米）', default: settings.radius, minimum: 0, maximum: 3000},
         roadlevel: {type: 'integer', title: '道路级别', default: settings.roadlevel, enum: [0, 1]},

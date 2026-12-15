@@ -2,7 +2,7 @@ import { pluginCrop } from './crop-jpeg.ts';
 import { asRecord, externalPlaceSearch, externalReverseGeocode } from './external-geo.ts';
 import { renderCaseSummary } from '../export/case-summary.ts';
 import { RecipeSandbox } from './recipe-sandbox.ts';
-import type { DesktopPluginManifest, PlatformMaterial, PluginConfig, HostImageRef, HostTransport, PluginContext, PluginDefinition, SourceDevice } from './contracts.ts';
+import type { AnchorMediaFile, DesktopPluginManifest, EventAnchorCandidate, EventAnchorDetector, PlatformMaterial, PluginConfig, HostImageRef, HostTransport, PluginContext, PluginDefinition, SourceDevice } from './contracts.ts';
 import type { VisionResult } from '../recognition/event-analyzer.ts';
 import { hostTransport } from './host-transport.ts';
 import { defaultClockPolicy } from './source-policy.ts';
@@ -13,6 +13,7 @@ type CropInput = {frameId: string; cropBox: HostImageRef['cropBox']; width: numb
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const methods = (manifest: DesktopPluginManifest) => [
   ...(manifest.provides.includes('source.device@1') ? ['detect', 'filenameTime', 'contextKey'] : []),
+  ...(manifest.provides.includes('event.anchor@1') ? ['detectAnchors'] : []),
   ...(manifest.capabilities?.includes('reverse-geocode') ? ['reverseGeocode'] : []),
   ...(manifest.capabilities?.includes('place-search') ? ['placeSearch'] : []),
   ...(manifest.stages ? ['recognize'] : []),
@@ -129,9 +130,45 @@ export function sandboxDefinition(manifest: DesktopPluginManifest, source: strin
       },
       clock: defaultClockPolicy,
     } : undefined;
+    const eventAnchor: EventAnchorDetector | undefined = manifest.provides.includes('event.anchor@1') ? {
+      async detectAnchors(input, signal) {
+        const files = input.files.slice(0, 5000);
+        const byId = new Map<string, AnchorMediaFile>(files.map(file => [file.id, file]));
+        const raw = await invoke(source, manifest, context.config, 'detectAnchors', {
+          files,
+          ...(input.selectedIds ? {selectedIds: [...input.selectedIds]} : {}),
+        }, transport, signal);
+        if (!Array.isArray(raw)) throw new Error('锚点插件返回值必须是数组。');
+        const seen = new Set<string>();
+        const results: EventAnchorCandidate[] = [];
+        for (const item of raw) {
+          if (!item || typeof item !== 'object') continue;
+          const record = item as Record<string, unknown>;
+          const mediaId = typeof record.mediaId === 'string' ? record.mediaId : '';
+          const file = byId.get(mediaId);
+          if (!file || seen.has(mediaId)) continue;
+          const kind = record.kind === 'photo' || record.kind === 'video' ? record.kind : file.kind;
+          if (kind !== file.kind) continue;
+          seen.add(mediaId);
+          const offset = typeof record.eventOffsetSeconds === 'number' && Number.isFinite(record.eventOffsetSeconds) && record.eventOffsetSeconds >= 0
+            ? record.eventOffsetSeconds
+            : undefined;
+          results.push({
+            kind,
+            mediaId,
+            ...(kind === 'video' && offset !== undefined ? {eventOffsetSeconds: offset} : {}),
+            reason: typeof record.reason === 'string' && record.reason.trim() ? record.reason.trim().slice(0, 64) : manifest.id,
+            ...(typeof record.label === 'string' && record.label.trim() ? {label: record.label.trim().slice(0, 64)} : {}),
+          });
+          if (results.length >= 2000) break;
+        }
+        return results;
+      },
+    } : undefined;
     const platformMaterial: PlatformMaterial | undefined = manifest.provides.includes('platform.material@1') && manifest.materialSpec ? {
       channel: manifest.materialSpec.channel,
       requireReadablePlate: manifest.materialSpec.requireReadablePlate,
+      requireGps: manifest.materialSpec.requireGps,
       evidenceRoles: ['before', 'during', 'after'],
       maxBytes: manifest.materialSpec.maxBytes ?? undefined,
       maxFps: manifest.materialSpec.maxFps,
@@ -152,6 +189,7 @@ export function sandboxDefinition(manifest: DesktopPluginManifest, source: strin
     } : undefined;
     return {extensions: {
       ...(sourceDevice ? {'source.device@1': sourceDevice} : {}),
+      ...(eventAnchor ? {'event.anchor@1': eventAnchor} : {}),
       ...(platformMaterial ? {'platform.material@1': platformMaterial} : {}),
       ...(manifest.capabilities ? {'geo.provider@1': {
         ...(manifest.capabilities.includes('place-search') ? {placeSearch: async input => externalPlaceSearch(await call(context, 'placeSearch', input, transport), manifest)} : {}),
