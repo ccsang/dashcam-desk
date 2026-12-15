@@ -1,4 +1,5 @@
 /* MyGo shares the review controls with the other clients. The window owns this layout. */
+body:has(.mygo-workspace),
 .mygo-workspace,
 .mygo-task-sheet,
 .mygo-permission-dialog {
@@ -9,9 +10,20 @@
   --mygo-text: #191a1f;
   --mygo-secondary: #595e69;
   --mygo-pressed: #e8e9ef;
+  --background: var(--mygo-canvas);
+  --card: var(--mygo-surface);
+  --popover: var(--mygo-surface);
+  --foreground: var(--mygo-text);
+  --popover-foreground: var(--mygo-text);
+  --muted-foreground: var(--mygo-secondary);
+  --border: var(--mygo-hairline);
   --primary: var(--mygo-text);
   --primary-foreground: #fff;
+  --accent: var(--mygo-pressed);
+  --accent-foreground: var(--mygo-text);
   --ring: #465bc5;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
 }
 
 .mygo-workspace {
@@ -435,7 +447,12 @@
   box-shadow: -8px 0 24px rgb(0 0 0 / 9%);
 }
 .mygo-sheet-heading { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px; }
-body:has(.mygo-task-sheet) [data-slot='sheet-overlay'], body:has(.mygo-permission-dialog) [data-slot='dialog-overlay'] { backdrop-filter: none; }
+body:has(.mygo-workspace) [data-slot='dialog-overlay'],
+body:has(.mygo-workspace) [data-slot='alert-dialog-overlay'],
+body:has(.mygo-workspace) [data-slot='sheet-overlay'] {
+  backdrop-filter: none;
+  background: rgb(0 0 0 / 18%);
+}
 .mygo-jobs .task-center-search { min-width: 0; flex-basis: 100%; justify-content: flex-start; }
 .mygo-jobs .task-query { min-width: 80px; max-width: none; }
 .mygo-jobs .task-filters { border: 0; background: var(--mygo-pressed); }
@@ -477,6 +494,6 @@ body:has(.mygo-task-sheet) [data-slot='sheet-overlay'], body:has(.mygo-permissio
 }
 
 @media (prefers-contrast: more) {
-  .mygo-workspace, .mygo-task-sheet, .mygo-permission-dialog { --mygo-hairline: #8f929b; }
+  body:has(.mygo-workspace), .mygo-workspace, .mygo-task-sheet, .mygo-permission-dialog { --mygo-hairline: #8f929b; }
   .mygo-titlebar [aria-current='page'], .mygo-filter-group [aria-pressed='true'] { outline: 1px solid currentColor; }
 }
