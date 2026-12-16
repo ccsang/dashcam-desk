@@ -513,6 +513,92 @@ try {
   const independentCopySha256 = createHash('sha256').update(readFileSync(join(largeExport2.casePath, 'original.mp4'))).digest('hex');
   assert.equal(independentCopySha256, expectedLargeSha256);
 
+  // End-to-end verification of bundled plugin list, AI Endpoint config (OpenAI-compatible), and signal-chain switching.
+  const pluginTestRoot = mkdtempSync(join(tmpdir(), 'local-plugins-e2e-'));
+  const pluginChild = spawn(process.execPath, [resolve('dist/local/server.mjs')], {
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: pluginTestRoot,
+      TMPDIR: pluginTestRoot,
+      PORT: '0',
+      ACCIDANT_DESKTOP_CHANNEL: 'production',
+      ACCIDANT_MYGO_PROFILE: pluginTestRoot,
+      ACCIDANT_DESKTOP_TOKEN: 'local-integration-desktop-token',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const pluginBase = await new Promise((resolvePromise, reject) => {
+    const timeout = setTimeout(() => reject(new Error('插件测试服务未能在 15 秒内启动。')), 15000);
+    let output = '';
+    const cleanup = () => clearTimeout(timeout);
+    pluginChild.once('error', (error) => { cleanup(); reject(error); });
+    pluginChild.once('exit', (code) => { cleanup(); reject(new Error(`插件测试进程退出：${code}`)); });
+    pluginChild.stdout.on('data', (chunk) => {
+      output += String(chunk);
+      const match = output.match(/http:\/\/127\.0\.0\.1:\d+/);
+      if (match) { cleanup(); resolvePromise(match[0]); }
+    });
+    pluginChild.stderr.on('data', (chunk) => process.stderr.write(chunk));
+  });
+  try {
+    const pluginsListRes = await fetch(pluginBase + '/api/local/plugins');
+    assert.equal(pluginsListRes.status, 200);
+    const pluginsList = await pluginsListRes.json();
+    const aiPlugin = pluginsList.plugins.find((p) => p.id === 'builtin.judgment.gemini');
+    assert.ok(aiPlugin);
+    assert.equal(aiPlugin.name, '第三方 AI 研判');
+    assert.equal(aiPlugin.manifest.secretSlots[0].label, '第三方 API Key');
+    assert.deepEqual(aiPlugin.manifest.configSchema.properties.protocol.enum, ['gemini', 'openai-compatible']);
+    const desktopHeaders = {
+      'content-type': 'application/json',
+      'x-accidant-desktop-token': 'local-integration-desktop-token',
+    };
+    const saveAiRes = await fetch(pluginBase + '/api/local/plugins/builtin.judgment.gemini/state', {
+      method: 'PUT',
+      headers: desktopHeaders,
+      body: JSON.stringify({
+        config: { protocol: 'openai-compatible', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' },
+        secrets: { api_key: 'e2e-synthetic-key' },
+        configRevision: aiPlugin.configRevision,
+      }),
+    });
+    assert.equal(saveAiRes.status, 200, await saveAiRes.clone().text());
+    const savedPlugins = await saveAiRes.json();
+    const updatedAi = savedPlugins.plugins.find((p) => p.id === 'builtin.judgment.gemini');
+    assert.equal(updatedAi.config.protocol, 'openai-compatible');
+    assert.equal(updatedAi.config.baseUrl, 'https://api.openai.com/v1');
+    assert.equal(updatedAi.config.model, 'gpt-4o');
+    assert.ok(updatedAi.configuredSecrets.includes('api_key'));
+    const testAiRes = await fetch(pluginBase + '/api/local/plugins/builtin.judgment.gemini/test', {
+      method: 'POST',
+      headers: desktopHeaders,
+      body: JSON.stringify({ config: updatedAi.config, secrets: {} }),
+    });
+    assert.equal(testAiRes.status, 200);
+    const healthBody = await testAiRes.json();
+    assert.equal(healthBody.health.ok, true);
+    assert.match(healthBody.health.message, /OpenAI 兼容 · gpt-4o/);
+    const defaultRes = await fetch(pluginBase + '/api/local/plugins/default', {
+      method: 'PUT',
+      headers: desktopHeaders,
+      body: JSON.stringify({ point: 'event.anchor@1', pluginId: 'builtin.anchor.all-videos' }),
+    });
+    assert.equal(defaultRes.status, 200);
+    assert.equal((await defaultRes.json()).defaults['event.anchor@1'], 'builtin.anchor.all-videos');
+    const restoreDefaultRes = await fetch(pluginBase + '/api/local/plugins/default', {
+      method: 'PUT',
+      headers: desktopHeaders,
+      body: JSON.stringify({ point: 'event.anchor@1', pluginId: 'builtin.anchor.photo' }),
+    });
+    assert.equal(restoreDefaultRes.status, 200);
+  } finally {
+    if (pluginChild.exitCode === null) {
+      pluginChild.kill('SIGTERM');
+      await once(pluginChild, 'exit');
+    }
+    rmSync(pluginTestRoot, { recursive: true, force: true });
+  }
+
   console.log('PASS telemetry: safe batch ingestion, diagnostic status, deduplication, interrupted export attribution and aggregate reporting');
   console.log('PASS review rollout: ordered and scoped navigation, persisted configuration, versioned exports, dedupe, retry and restart');
   console.log('PASS built local UI/assets + health + media scan + original Range streaming + origin restriction + corrupt database recovery');

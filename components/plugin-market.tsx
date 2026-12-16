@@ -7,7 +7,10 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Switch } from './ui/switch';
+import { PluginSignalChain } from './plugin-signal-chain';
+import { AI_ENDPOINT_PRESETS, detectAiPreset, PluginKeyGuide } from './plugin-key-guide';
 import { formatVideoLimitMb } from '@/lib/export/upload-budget';
+import type { SignalChainNodeState } from '@/lib/plugins/signal-chain';
 import type { DesktopExtensionPoint, PluginConfig, PluginHealth, PluginListItem, PluginPackagePreview } from '@/lib/plugins/contracts';
 import type { CatalogPackageItem, CatalogQueryResult } from '@/lib/plugins/catalog';
 import type { PluginSourceRecord } from '@/lib/plugins/store';
@@ -73,6 +76,9 @@ function PluginSettings({entry, save, disabled}: {
   const fields = Object.entries(entry.manifest.configSchema.properties);
   const enteredSecrets = Object.fromEntries(Object.entries(secrets).filter(([, value]) => value.trim()));
   const hasConfig = fields.length > 0 || entry.permissions.secretSlots.length > 0;
+  const isAiPlugin = entry.id === 'builtin.judgment.gemini';
+  const isAmapPlugin = entry.id === 'builtin.geo.amap';
+  const activeAiPreset = isAiPlugin ? detectAiPreset(config.protocol, config.baseUrl) : undefined;
   const update = (key: string, value: PluginConfig[string]) => setConfig(previous => ({...previous, [key]: value}));
   async function test() {
     setTesting(true);
@@ -84,11 +90,37 @@ function PluginSettings({entry, save, disabled}: {
     event.preventDefault();
     void save({config, secrets: enteredSecrets, configRevision: entry.configRevision});
   }}>
+    {isAiPlugin && <div className="flex flex-wrap items-center gap-2">
+      <label className="flex items-center gap-2 text-sm">
+        <span className="shrink-0">服务商预设</span>
+        <Select
+          value={activeAiPreset?.id ?? 'gemini'}
+          items={AI_ENDPOINT_PRESETS.map(preset => ({value: preset.id, label: preset.label}))}
+          onValueChange={presetId => {
+            const picked = AI_ENDPOINT_PRESETS.find(item => item.id === presetId);
+            if (!picked) return;
+            setConfig(previous => ({
+              ...previous,
+              protocol: picked.protocol,
+              baseUrl: picked.baseUrl,
+              model: picked.defaultModel,
+            }));
+          }}
+        >
+          <SelectTrigger className="h-8 min-w-52" aria-label="AI 服务商预设"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {AI_ENDPOINT_PRESETS.map(preset => (
+              <SelectItem key={preset.id} value={preset.id}>{preset.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </label>
+    </div>}
     {hasConfig && <div className="grid gap-3 sm:grid-cols-2">
       {entry.permissions.secretSlots.map(slot => <label key={slot.key} className="grid gap-1 text-sm">
         <span>{slot.label}</span>
         <Input type="password" autoComplete="new-password" value={secrets[slot.key] ?? ''} maxLength={512}
-          placeholder={entry.configuredSecrets.includes(slot.key) ? '已配置' : '未配置'}
+          placeholder={entry.configuredSecrets.includes(slot.key) ? '已配置' : (activeAiPreset?.id === 'ollama' ? '本地免 Key（可留空）' : '未配置')}
           onChange={event => setSecrets(previous => ({...previous, [slot.key]: event.target.value}))} />
       </label>)}
       {fields.map(([key, field]) => field.type === 'boolean' ? <label key={key} className="flex items-center gap-2 self-center text-sm">
@@ -101,9 +133,17 @@ function PluginSettings({entry, save, disabled}: {
           }}><option value="" disabled>请选择</option>{field.enum.map(value => <option key={String(value)} value={String(value)}>{String(value)}</option>)}</select> :
           <Input type={field.type === 'string' ? 'text' : 'number'} value={String(config[key] ?? '')} min={field.minimum} max={field.maximum}
             step={field.type === 'integer' ? 1 : 'any'} maxLength={field.maxLength} pattern={field.pattern} minLength={field.minLength}
+            placeholder={isAiPlugin && key === 'baseUrl' ? (config.protocol === 'openai-compatible' ? 'https://api.openai.com/v1' : '留空即默认 Google 官方接口') : undefined}
             onChange={event => update(key, field.type === 'string' ? event.target.value : event.target.value === '' ? '' : Number(event.target.value))} />}
       </label>)}
     </div>}
+    {(isAmapPlugin || isAiPlugin) && (
+      <PluginKeyGuide
+        kind={isAmapPlugin ? 'amap' : 'ai'}
+        preset={activeAiPreset}
+        defaultOpen={entry.status === 'pending'}
+      />
+    )}
     <div className="flex flex-wrap items-center gap-2">
       {hasConfig && <Button size="sm" type="submit" disabled={disabled || testing}>保存</Button>}
       <Button size="sm" type="button" variant="outline" aria-disabled={disabled || testing}
@@ -178,12 +218,19 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
     const timer = window.setInterval(() => void pluginRequest<PluginMarketState>().then(publish).catch(() => {}), 800);
     return () => window.clearInterval(timer);
   }, [draining, publish]);
-  async function mutate(path: string, method: string, body: unknown) {
+  async function mutate(path: string, method: string, body: unknown): Promise<PluginMarketState | null> {
     setBusy(true);
     setError('');
-    try {publish(await pluginRequest<PluginMarketState>(path, method, body)); return true;}
-    catch (e) {setError(e instanceof Error ? e.message : '插件操作失败。'); return false;}
-    finally {setBusy(false);}
+    try {
+      const next = await pluginRequest<PluginMarketState>(path, method, body);
+      publish(next);
+      return next;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '插件操作失败。');
+      return null;
+    } finally {
+      setBusy(false);
+    }
   }
   async function choose(kind: 'zip' | 'directory') {
     setChoosing(false);
@@ -322,8 +369,80 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
     [ids[index], ids[index + offset]] = [ids[index + offset], ids[index]];
     void mutate('/order', 'PUT', {point, ids});
   }
+  function focusPlugin(plugin: PluginListItem, pluginCategory: string) {
+    setSource('all');
+    setCategory(pluginCategory);
+    setQuery('');
+    toggleExpanded(plugin.id);
+    window.requestAnimationFrame(() => {
+      document.querySelector(`[data-plugin-id="${CSS.escape(plugin.id)}"]`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    });
+  }
+  async function replaceSignalNode(node: SignalChainNodeState, targetPluginId: string | null) {
+    if (targetPluginId === null) {
+      for (const candidate of node.candidates) {
+        if (candidate.enabled && !candidate.fixed) {
+          if (!(await mutate(`/${candidate.id}/state`, 'PUT', {enabled: false}))) return;
+        }
+      }
+      return;
+    }
+    const target = all.find(entry => entry.id === targetPluginId);
+    if (!target) return;
+    let latestState: PluginMarketState | null = null;
+    if (!target.enabled) {
+      latestState = await mutate(`/${targetPluginId}/state`, 'PUT', {enabled: true});
+      if (!latestState) return;
+    }
+    if (node.mode === 'single') {
+      latestState = (await mutate('/default', 'PUT', {point: node.point, pluginId: targetPluginId})) ?? latestState;
+    } else if (node.mode === 'priority') {
+      const rest = all
+        .filter(entry => entry.manifest.provides.includes(node.point) && entry.id !== targetPluginId)
+        .map(entry => entry.id);
+      latestState = (await mutate('/order', 'PUT', {point: node.point, ids: [targetPluginId, ...rest]})) ?? latestState;
+    } else if (node.mode === 'multi') {
+      let disabledAny = false;
+      for (const candidate of node.candidates) {
+        if (candidate.id !== targetPluginId && candidate.enabled && !candidate.fixed) {
+          const next = await mutate(`/${candidate.id}/state`, 'PUT', {enabled: false});
+          if (!next) return;
+          latestState = next;
+          disabledAny = true;
+        }
+      }
+      if (!disabledAny && target.enabled) {
+        focusPlugin(latestState?.plugins.find(entry => entry.id === targetPluginId) ?? target, node.category);
+        return;
+      }
+    }
+    const updatedTarget = latestState?.plugins.find(entry => entry.id === targetPluginId) ?? target;
+    if (updatedTarget.status === 'pending') {
+      focusPlugin(updatedTarget, node.category);
+    }
+  }
   const activeSources = catalog?.sources ?? [];
   return <section className="mygo-plugin-market" aria-label="插件与市场">
+    {data && <PluginSignalChain
+      plugins={all}
+      defaults={data.defaults}
+      selectedCategory={category}
+      busy={busy}
+      onSelectCategory={nextCategory => {
+        if (source === 'catalog') setSource('all');
+        setCategory(nextCategory);
+      }}
+      onConfigurePlugin={focusPlugin}
+      onBrowseCatalog={nextCategory => {
+        setSource('catalog');
+        setCategory(nextCategory);
+        setQuery('');
+      }}
+      onReplaceNode={(node, targetId) => void replaceSignalNode(node, targetId)}
+    />}
     <div className="mygo-plugin-toolbar">
       <div className="mygo-filter-group" aria-label="插件来源">
         {([['all', '全部'], ['builtin', '内置'], ['local', '本地'], ['catalog', '在线目录']] as const).map(([key, label]) => (

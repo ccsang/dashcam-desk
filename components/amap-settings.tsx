@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type SubmitEvent } from 'react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
+import { PluginKeyGuide } from './plugin-key-guide';
 
 export function AmapSettings() {
   const [configured, setConfigured] = useState<boolean>();
@@ -64,6 +65,7 @@ export function AmapSettings() {
         </Button>
       </form>
       {message ? <p role={message.error ? 'alert' : 'status'} className={`text-sm ${message.error ? 'text-destructive' : 'text-muted-foreground'}`}>{message.text}</p> : null}
+      <PluginKeyGuide kind="amap" defaultOpen={configured === false} />
     </section>
   );
 }

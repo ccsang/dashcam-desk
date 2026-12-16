@@ -1,6 +1,6 @@
 'use client';
 import {evidenceAnalysisKey,selectedAnalysisIssue,confirmedAnalysisPlate} from '../lib/review/evidence-analysis';
-import {Upload, ChartNoAxesColumn} from 'lucide-react';
+import { Upload, ChartNoAxesColumn, FolderKanban, Blocks, ListTodo } from 'lucide-react';
 import type { StatisticsFilter } from '../lib/statistics/model';
 import { shanghaiMonth } from '../lib/statistics/model';
 import {SubmissionProvider,SubmissionTasks,useAutomaticSubmissions} from './automatic-submissions';
@@ -3043,34 +3043,35 @@ function DashboardContent() {
         <div className="mygo-brand"><Image src="/app-icon.png" width={19} height={19} alt="" unoptimized /> {brandName}</div>
         <nav aria-label="主导航" className="mygo-primary-nav">
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'exports' ? 'page' : undefined}
-            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('exports')}>案件库</Button>
+            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('exports')}><FolderKanban /><span>案件库</span></Button>
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'plugins' ? 'page' : undefined}
-            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('plugins')}>插件</Button>
+            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('plugins')}><Blocks /><span>插件</span></Button>
+          <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'statistics' ? 'page' : undefined}
+            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('statistics')}><ChartNoAxesColumn /><span>举报统计</span></Button>
+          <Button variant="ghost" size="sm"
+            title={appUpdateState?.status === 'ready'
+              ? (resolvedLocale === 'en' ? 'Settings · Restart to Update' : '设置 · 新版本已就绪，点击查看')
+              : appUpdateState?.status === 'available'
+                ? `设置 · 发现新版本 v${appUpdateState.availableVersion}`
+                : '设置'}
+            aria-current={!selectedMatch && desktopView === 'settings' ? 'page' : undefined}
+            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('settings')}>
+            <SlidersHorizontal />
+            <span>设置</span>
+            {appUpdateState?.status === 'available' || appUpdateState?.status === 'ready'
+              ? <i className="mygo-status-dot" data-tone="attention" aria-hidden="true" />
+              : null}
+          </Button>
         </nav>
         <div className="mygo-title-actions">
-          <Button ref={tasksTriggerRef} size="sm" variant="ghost" aria-haspopup="dialog" aria-expanded={tasksOpen} onClick={() => showTasks()}>
-            {attentionCount > 0 && <i className="mygo-status-dot" data-tone="attention" aria-hidden="true" />}后台作业
-            {attentionCount > 0 && <span className="mygo-task-count" title="需处理案件">{attentionCount}</span>}
+          <Button ref={tasksTriggerRef} size={attentionCount > 0 ? 'sm' : 'icon-sm'} variant="ghost"
+            className="mygo-tasks-icon-btn"
+            title={attentionCount > 0 ? `后台任务（${attentionCount} 项待处理）` : '后台任务'}
+            aria-label={attentionCount > 0 ? `后台任务（${attentionCount} 项待处理）` : '后台任务'}
+            aria-haspopup="dialog" aria-expanded={tasksOpen} onClick={() => showTasks()}>
+            <ListTodo />
+            {attentionCount > 0 && <span className="mygo-task-count">{attentionCount}</span>}
           </Button>
-          <Button size="icon-sm" variant="ghost" title="举报统计" aria-label="举报统计"
-            aria-current={!selectedMatch && desktopView === 'statistics' ? 'page' : undefined}
-            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('statistics')}><ChartNoAxesColumn /></Button>
-          {appUpdateState?.status === 'available' || appUpdateState?.status === 'ready' ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={caseNavigationDisabled}
-              onClick={() => void goToMyGoView('settings')}
-            >
-              <i className="mygo-status-dot" data-tone="attention" aria-hidden="true" />
-              {appUpdateState.status === 'ready'
-                ? resolvedLocale === 'en' ? 'Restart to Update' : '重启更新'
-                : `v${appUpdateState.availableVersion}`}
-            </Button>
-          ) : null}
-          <Button size="icon-sm" variant="ghost" title="设置" aria-label="设置"
-            aria-current={!selectedMatch && desktopView === 'settings' ? 'page' : undefined}
-            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('settings')}><SlidersHorizontal /></Button>
         </div>
       </header> : null}
       {plateRegion && plateRegion.caseId === selectedEvent?.id && (
