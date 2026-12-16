@@ -18,6 +18,7 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 
 import { exportCase } from '../lib/export/case-exporter.ts';
+import { narrowExportRangeToUsedSources } from '../lib/export/selected-range.ts';
 import {
   prepareSourceMaterial,
   readCachedSourceSha256,
@@ -290,6 +291,7 @@ void test('verified copy reuse blocks single-field tampering, validates reused-c
     let verifyAttempt = 0;
     const reusedFallback = await prepareSourceMaterial(srcA, join(ws.root, 'reused-fallback.mp4'), {
       disableClone: true,
+      disableHardlink: true,
       onVerifyCopy: async (copyPath) => {
         verifyAttempt++;
         if (verifyAttempt === 1) return '0'.repeat(64);
@@ -301,6 +303,20 @@ void test('verified copy reuse blocks single-field tampering, validates reused-c
     assert.equal(reusedFallback.strategy, 'stream-copy');
     assert.equal(reusedFallback.sha256, hashA);
     assert.deepEqual(readFileSync(join(ws.root, 'reused-fallback.mp4')), payloadA);
+
+    // Zero-copy same-volume hardlink reuse (crucial for HFS+ / NTFS / ext4 external disks where CoW clone is unavailable).
+    const reusedHardlinkPath = join(ws.root, 'reused-hardlink.mp4');
+    const reusedHardlink = await prepareSourceMaterial(srcA, reusedHardlinkPath, {
+      disableClone: true,
+    });
+    assert.equal(reusedHardlink.strategy, 'reused-hardlink');
+    await reusedHardlink.verify();
+    assert.equal(reusedHardlink.sha256, hashA);
+    assert.deepEqual(readFileSync(reusedHardlinkPath), payloadA);
+    assert.equal(statSync(reusedHardlinkPath).ino, statSync(copyA).ino, 'reused-hardlink must share inode with verified copy');
+    // Unlinking the earlier verified copy leaves the new hardlink intact.
+    rmSync(copyA);
+    assert.deepEqual(readFileSync(reusedHardlinkPath), payloadA);
 
     // Explicit reused-clone path verification (srcB non-cloneable external, copyB cloneable SSD).
     const reusedClone = await prepareSourceMaterial(srcB, join(ws.root, 'reused-clone.mp4'), {
@@ -603,4 +619,42 @@ void test('exportCase enforces <=3 verify concurrency, zero active readers on ab
     index.close();
     ws.cleanup();
   }
+});
+
+void test('narrowExportRangeToUsedSources drops unused leading/trailing segments and shifts range cleanly', () => {
+  const sources = [
+    { id: 'v1', durationSeconds: 60 },
+    { id: 'v2', durationSeconds: 60 },
+    { id: 'v3', durationSeconds: 60 },
+  ];
+
+  // Range 100.5..130.5 only uses v2 and v3 -> v1 (243 MB) is dropped and range shifts by -60s.
+  assert.deepEqual(
+    narrowExportRangeToUsedSources(
+      { startSeconds: 100.5, endSeconds: 130.5, sourceVideoIds: ['v1', 'v2', 'v3'] },
+      sources,
+      ['v2'],
+    ),
+    { startSeconds: 40.5, endSeconds: 70.5, sourceVideoIds: ['v2', 'v3'] },
+  );
+
+  // Range 70..100 wholly inside v2 -> both v1 and v3 are dropped.
+  assert.deepEqual(
+    narrowExportRangeToUsedSources(
+      { startSeconds: 70, endSeconds: 100, sourceVideoIds: ['v1', 'v2', 'v3'] },
+      sources,
+      ['v2'],
+    ),
+    { startSeconds: 10, endSeconds: 40, sourceVideoIds: ['v2'] },
+  );
+
+  // Range 60.5..90.5 is within 2s keyframe lead buffer of v1 -> keeps v1 safely for backward keyframe alignment.
+  assert.deepEqual(
+    narrowExportRangeToUsedSources(
+      { startSeconds: 60.5, endSeconds: 90.5, sourceVideoIds: ['v1', 'v2', 'v3'] },
+      sources,
+      ['v2'],
+    ),
+    { startSeconds: 60.5, endSeconds: 90.5, sourceVideoIds: ['v1', 'v2'] },
+  );
 });

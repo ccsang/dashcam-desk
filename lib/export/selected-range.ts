@@ -20,6 +20,56 @@ export function rebaseExportRange(range: ExportRange | null, sources: readonly {
   const shift = sources.slice(0, first).reduce((total, source) => total + source.durationSeconds, 0);
   return {...range, startSeconds: range.startSeconds + shift, endSeconds: range.endSeconds + shift, sourceVideoIds: sources.map(source => source.id)};
 }
+/**
+ * Trim unused leading/trailing segments from a multi-segment export range while preserving
+ * every segment touched by the selected range (with a keyframe-alignment lead buffer)
+ * or required by evidence frames / primary video.
+ */
+export function narrowExportRangeToUsedSources(
+  range: ExportRange | undefined,
+  sources: readonly { id: string; durationSeconds: number }[],
+  requiredVideoIds: readonly string[],
+  keyframeLeadSeconds = 2,
+): ExportRange | undefined {
+  if (!range || !range.sourceVideoIds.length || sources.length <= 1) return range;
+  const sourceMap = new Map(sources.map((s) => [s.id, s]));
+  const ordered = range.sourceVideoIds
+    .map((id) => sourceMap.get(id))
+    .filter((s): s is { id: string; durationSeconds: number } => Boolean(s));
+  if (ordered.length !== range.sourceVideoIds.length || ordered.length <= 1) return range;
+
+  const requiredSet = new Set(requiredVideoIds);
+  const effectiveStart = Math.max(0, range.startSeconds - keyframeLeadSeconds);
+  const effectiveEnd = range.endSeconds;
+  let offset = 0;
+  let minIdx = ordered.length;
+  let maxIdx = -1;
+  const starts: number[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const segStart = offset;
+    const segEnd = offset + ordered[i].durationSeconds;
+    starts.push(segStart);
+    const touchedByRange = segEnd > effectiveStart + 0.001 && segStart < effectiveEnd - 0.001;
+    if (touchedByRange || requiredSet.has(ordered[i].id)) {
+      if (i < minIdx) minIdx = i;
+      if (i > maxIdx) maxIdx = i;
+    }
+    offset = segEnd;
+  }
+  if (minIdx > maxIdx || (minIdx === 0 && maxIdx === ordered.length - 1)) return range;
+
+  const shift = starts[minIdx];
+  const kept = ordered.slice(minIdx, maxIdx + 1);
+  const keptDuration = kept.reduce((sum, s) => sum + s.durationSeconds, 0);
+  const nextStart = Math.max(0, range.startSeconds - shift);
+  const nextEnd = Math.min(keptDuration, range.endSeconds - shift);
+  if (nextEnd <= nextStart) return range;
+  return {
+    startSeconds: nextStart,
+    endSeconds: nextEnd,
+    sourceVideoIds: kept.map((s) => s.id),
+  };
+}
 export function validateExportRange(
   range: ExportRange,
   duration: number,

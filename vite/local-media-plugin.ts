@@ -38,7 +38,7 @@ import { caseStates } from '../lib/history/lifecycle.ts';
 import { resolveExportDirectory, archiveSummary, deleteCaseArchive, cleanupArchivedExport, archiveCaseExport, getCaseArchive, openCaseArchive, caseArchiveStorageRoot, hasActiveArchiveOperations, CaseArchiveError } from '../lib/history/archive.ts';
 import { decodeBase64Image, persistSubmissionAttachment, openSubmissionAttachment, SubmissionAttachmentError } from '../lib/history/submissions';
 import {videoKeyframes} from '../lib/export/range-info';
-import {ExportRangeEvidenceError} from '../lib/export/selected-range';
+import {ExportRangeEvidenceError, narrowExportRangeToUsedSources} from '../lib/export/selected-range';
 import { classicReview, pilotReview, readReviewFeatures, reviewFeatureLabels, type ReviewFeature } from '../lib/review/rollout.ts';
 import { auxiliaryPlateAvailable } from '../lib/recognition/plate-aux.ts';
 import {observeLocalService} from '../lib/telemetry/service.ts';
@@ -976,10 +976,27 @@ export function installRoutes(
     observeReviewedExport(job);
     const completion = Promise.resolve().then(async () => {
       try {
+        const exportSourcesForNarrow = (draft.exportRange?.sourceVideoIds ?? [])
+          .map((id) => {
+            const media = index.getMediaById(id);
+            const dur = media ? (media.metadata as { durationMs?: number } | null)?.durationMs : undefined;
+            return media && typeof dur === 'number' && Number.isFinite(dur) && dur > 0
+              ? { id, durationSeconds: dur / 1000 }
+              : null;
+          })
+          .filter((item): item is { id: string; durationSeconds: number } => Boolean(item));
+        const narrowedExportRange =
+          draft.exportRange && exportSourcesForNarrow.length === draft.exportRange.sourceVideoIds.length
+            ? narrowExportRangeToUsedSources(
+                draft.exportRange,
+                exportSourcesForNarrow,
+                [draft.videoId, ...(draft.evidence ?? []).map((frame) => frame.videoId)],
+              )
+            : draft.exportRange;
         const result = await exportCase(index, {photoId:caseId, ...draft.fields, videoId:draft.videoId, eventTime:draft.eventTime,
           originalPhotoTime:draft.originalPhotoTime, videoDurationSeconds:draft.videoDurationSeconds,
           eventOffsetSeconds:(Date.parse(draft.eventTime)-Date.parse(draft.videoStartTime))/1000, recognition:draft.analysis,
-          evidence:draft.evidence, gps:resolveReviewedGps(draft.gps)??undefined, exportRange:draft.exportRange, muteAudio:draft.muteAudio,
+          evidence:draft.evidence, gps:resolveReviewedGps(draft.gps)??undefined, exportRange:narrowedExportRange, muteAudio:draft.muteAudio,
           uploadCodec:draft.uploadCodec, gpsSource:draft.gps?.source, gpsReview:draft.gps, gpsCandidates:draft.gpsCandidates,
           fieldSources:{dirty:draft.dirty,confirmationRevision:review.revision}}, {
           outputRoot:options.outputRoot ? resolve(server.config.root,options.outputRoot) : index.getPreference('outputDirectory')??defaultOutputDirectory(),

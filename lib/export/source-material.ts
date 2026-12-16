@@ -3,7 +3,9 @@ import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { type BigIntStats, constants, createReadStream } from 'node:fs';
 import {
+  chmod,
   copyFile,
+  link,
   lstat,
   mkdir,
   open,
@@ -40,6 +42,7 @@ export interface FileIdentity {
 export type SourcePreparationStrategy =
   | 'cow-clone'
   | 'reused-clone'
+  | 'reused-hardlink'
   | 'reused-copy'
   | 'stream-copy';
 
@@ -53,6 +56,7 @@ export interface PreparedSourceMaterial {
 
 export interface PrepareSourceOptions {
   disableClone?: boolean;
+  disableHardlink?: boolean;
   disableCopyReuse?: boolean;
   disableHashCache?: boolean;
   expectedSourceIdentity?: FileIdentity;
@@ -80,30 +84,35 @@ interface VerifiedCopyRecord {
 }
 
 const HASH_WORKER_CODE = `
-const { parentPort, workerData } = require('node:worker_threads');
+const { parentPort } = require('node:worker_threads');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 
-let fd;
-try {
-  fd = fs.openSync(workerData.filePath, 'r');
-  const hash = createHash('sha256');
-  const buffer = Buffer.allocUnsafe(workerData.chunkBytes);
-  while (true) {
-    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
-    if (bytesRead === 0) break;
-    hash.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
+let reusableBuf = null;
+parentPort.on('message', (msg) => {
+  let fd;
+  try {
+    if (!reusableBuf || reusableBuf.length !== msg.chunkBytes) {
+      reusableBuf = Buffer.allocUnsafe(msg.chunkBytes);
+    }
+    fd = fs.openSync(msg.filePath, 'r');
+    const hash = createHash('sha256');
+    while (true) {
+      const bytesRead = fs.readSync(fd, reusableBuf, 0, reusableBuf.length, null);
+      if (bytesRead === 0) break;
+      hash.update(bytesRead === reusableBuf.length ? reusableBuf : reusableBuf.subarray(0, bytesRead));
+    }
+    const digest = hash.digest('hex');
+    fs.closeSync(fd);
+    fd = undefined;
+    parentPort.postMessage({ id: msg.id, digest });
+  } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    parentPort.postMessage({ id: msg.id, error: error && error.message ? error.message : String(error) });
   }
-  const digest = hash.digest('hex');
-  fs.closeSync(fd);
-  fd = undefined;
-  parentPort.postMessage({ digest });
-} catch (error) {
-  if (fd !== undefined) {
-    try { fs.closeSync(fd); } catch {}
-  }
-  parentPort.postMessage({ error: error && error.message ? error.message : String(error) });
-}
+});
 `;
 
 export function identityFromStat(
@@ -474,30 +483,83 @@ async function sha256Stream(filePath: string): Promise<string> {
   return hash.digest('hex');
 }
 
-function sha256InWorker(filePath: string): Promise<string> {
-  return new Promise<string>((resolvePromise, rejectPromise) => {
-    const worker = new Worker(HASH_WORKER_CODE, {
-      eval: true,
-      workerData: { filePath, chunkBytes: COPY_CHUNK_BYTES },
-    });
+const MAX_HASH_WORKERS = 2;
+interface HashWorkerSlot {
+  worker: Worker;
+  busy: boolean;
+}
+interface HashWorkerJob {
+  id: number;
+  filePath: string;
+  chunkBytes: number;
+  resolve: (digest: string) => void;
+  reject: (error: Error) => void;
+}
+const hashWorkerPool: HashWorkerSlot[] = [];
+const hashWorkerQueue: HashWorkerJob[] = [];
+let nextHashJobId = 1;
+
+function dispatchHashJobs(): void {
+  while (hashWorkerQueue.length > 0) {
+    let slot = hashWorkerPool.find((candidate) => !candidate.busy);
+    if (!slot && hashWorkerPool.length < MAX_HASH_WORKERS) {
+      const worker = new Worker(HASH_WORKER_CODE, { eval: true });
+      worker.unref();
+      slot = { worker, busy: false };
+      hashWorkerPool.push(slot);
+    }
+    if (!slot) return;
+    const job = hashWorkerQueue.shift()!;
+    slot.busy = true;
+    slot.worker.ref();
+    const activeSlot = slot;
     let settled = false;
-    const settle = (ok: boolean, value: string | Error) => {
+    const cleanupListeners = () => {
+      activeSlot.worker.off('message', onMessage);
+      activeSlot.worker.off('error', onError);
+      activeSlot.worker.off('exit', onExit);
+    };
+    const finish = (ok: boolean, value: string | Error, dropWorker = false) => {
       if (settled) return;
       settled = true;
-      void worker.terminate().catch(() => {}).finally(() => {
-        if (ok) resolvePromise(value as string);
-        else rejectPromise(value as Error);
-      });
+      cleanupListeners();
+      if (dropWorker) {
+        const idx = hashWorkerPool.indexOf(activeSlot);
+        if (idx >= 0) hashWorkerPool.splice(idx, 1);
+        void activeSlot.worker.terminate().catch(() => {});
+      } else {
+        activeSlot.busy = false;
+        activeSlot.worker.unref();
+      }
+      if (ok) job.resolve(value as string);
+      else job.reject(value as Error);
+      dispatchHashJobs();
     };
-    worker.once('message', (msg: { digest?: string; error?: string }) => {
-      if (msg.error) settle(false, new Error(msg.error));
-      else if (typeof msg.digest === 'string') settle(true, msg.digest);
-      else settle(false, new Error('SHA-256 worker returned empty result.'));
+    const onMessage = (msg: { id?: number; digest?: string; error?: string }) => {
+      if (msg.id !== job.id) return;
+      if (msg.error) finish(false, new Error(msg.error));
+      else if (typeof msg.digest === 'string') finish(true, msg.digest);
+      else finish(false, new Error('SHA-256 worker returned empty result.'));
+    };
+    const onError = (error: Error) => finish(false, error, true);
+    const onExit = (code: number) => finish(false, new Error(`SHA-256 worker exited unexpectedly (${code}).`), true);
+    activeSlot.worker.on('message', onMessage);
+    activeSlot.worker.once('error', onError);
+    activeSlot.worker.once('exit', onExit);
+    activeSlot.worker.postMessage({ id: job.id, filePath: job.filePath, chunkBytes: job.chunkBytes });
+  }
+}
+
+function sha256InWorker(filePath: string): Promise<string> {
+  return new Promise<string>((resolvePromise, rejectPromise) => {
+    hashWorkerQueue.push({
+      id: nextHashJobId++,
+      filePath,
+      chunkBytes: COPY_CHUNK_BYTES,
+      resolve: resolvePromise,
+      reject: rejectPromise,
     });
-    worker.once('error', (error) => settle(false, error));
-    worker.once('exit', (code) => {
-      if (!settled) settle(false, new Error(`SHA-256 worker exited unexpectedly (${code}).`));
-    });
+    dispatchHashJobs();
   });
 }
 
@@ -697,6 +759,54 @@ async function assertCopiedLength(
   return identityFromStat(dstStat);
 }
 
+async function tryHardlinkVerifiedCopy(
+  verifiedCopyPath: string,
+  destinationPath: string,
+  expectedCopyIdentity: FileIdentity,
+): Promise<FileIdentity | null> {
+  try {
+    const beforeStat = await lstat(verifiedCopyPath, { bigint: true });
+    if (!beforeStat.isFile() || beforeStat.isSymbolicLink()) return null;
+    if (!sameFileIdentity(identityFromStat(beforeStat), expectedCopyIdentity)) return null;
+    await link(verifiedCopyPath, destinationPath);
+    if (process.platform !== 'win32') {
+      await chmod(destinationPath, 0o444).catch(() => {});
+    }
+    const [dstStat, srcAfter] = await Promise.all([
+      lstat(destinationPath, { bigint: true }),
+      lstat(verifiedCopyPath, { bigint: true }),
+    ]);
+    if (
+      !dstStat.isFile() ||
+      dstStat.isSymbolicLink() ||
+      dstStat.dev !== beforeStat.dev ||
+      dstStat.ino !== beforeStat.ino ||
+      dstStat.size !== beforeStat.size ||
+      dstStat.mtimeNs !== beforeStat.mtimeNs ||
+      srcAfter.ino !== beforeStat.ino ||
+      srcAfter.size !== beforeStat.size ||
+      srcAfter.mtimeNs !== beforeStat.mtimeNs
+    ) {
+      await rm(destinationPath, { force: true }).catch(() => {});
+      return null;
+    }
+    return identityFromStat(dstStat);
+  } catch {
+    await rm(destinationPath, { force: true }).catch(() => {});
+    return null;
+  }
+}
+
+function sameImmutableInode(left: FileIdentity, right: FileIdentity): boolean {
+  // Note: hardlink creation/chmod updates ctimeNs on POSIX while dev/ino/size/mtimeNs remain invariant.
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs
+  );
+}
+
 async function resolveUsableVerifiedCopy(
   sourcePath: string,
   sourceIdentity: FileIdentity,
@@ -715,8 +825,9 @@ async function resolveUsableVerifiedCopy(
     if (!copyStat.isFile() || copyStat.isSymbolicLink()) return null;
     if (normalizeAbsolutePath(canonical) !== normalizedPath) return null;
     if (copyStat.dev !== destDirDev) return null;
-    if (!sameFileIdentity(identityFromStat(copyStat), record.copyIdentity)) return null;
-    return { ...record, copyPath: normalizedPath };
+    const currentCopyIdentity = identityFromStat(copyStat);
+    if (!sameImmutableInode(currentCopyIdentity, record.copyIdentity)) return null;
+    return { ...record, copyPath: normalizedPath, copyIdentity: currentCopyIdentity };
   } catch {
     return null;
   }
@@ -815,33 +926,54 @@ export async function prepareSourceMaterial(
         sourceIdentity,
         copyIdentity: clonedIdentity,
         verify: async () => {
-          // Verify both source and destination digests independently inside the caller's
-          // verification semaphore; await both sides before propagating an error so no reader outlives cleanup.
-          const hashes = [
-            options.onVerifyCopy
-              ? options.onVerifyCopy(destinationPath, '')
-              : sha256File(destinationPath, { sizeBytes: expectedSizeNumber }),
-            sha256File(sourcePath, { sizeBytes: expectedSizeNumber }),
-          ] as const;
-          for (const h of hashes) h.catch(() => {});
-          const [dstDigest, srcDigest] = await Promise.all(hashes).catch(async (error) => {
-            await Promise.allSettled(hashes);
-            throw error;
-          });
-          if (dstDigest !== srcDigest) {
-            await rm(destinationPath, { force: true }).catch(() => {});
-            throw new Error('原片复制校验失败，请重新导出。');
+          if (options.onVerifyCopy) {
+            // When a custom verifier hook is supplied, verify both source and destination independently
+            // and await both readers before propagating errors so no reader outlives cleanup.
+            const hashes = [
+              options.onVerifyCopy(destinationPath, ''),
+              sha256File(sourcePath, { sizeBytes: expectedSizeNumber }),
+            ] as const;
+            for (const h of hashes) h.catch(() => {});
+            const [dstDigest, srcDigest] = await Promise.all(hashes).catch(async (error) => {
+              await Promise.allSettled(hashes);
+              throw error;
+            });
+            if (dstDigest !== srcDigest) {
+              await rm(destinationPath, { force: true }).catch(() => {});
+              throw new Error('原片复制校验失败，请重新导出。');
+            }
+            await assertSourceUnchanged(sourcePath, sourceIdentity);
+            const finalCopyIdentity = await readSourceIdentity(destinationPath);
+            if (!sameFileIdentity(clonedIdentity, finalCopyIdentity)) {
+              await rm(destinationPath, { force: true }).catch(() => {});
+              throw new Error('原片复制校验失败，请重新导出。');
+            }
+            result.sha256 = dstDigest;
+            result.copyIdentity = finalCopyIdentity;
+            if (!options.disableHashCache) {
+              await writeCachedSourceSha256(sourcePath, sourceIdentity, dstDigest);
+            }
+            return;
           }
+
+          // Production APFS/CoW fast path: clone shares physical extents atomically.
+          // Reuse HMAC-authenticated SHA-256 cache when present; otherwise hash destination once
+          // and confirm source & destination identities remain unchanged.
+          const cachedDigest = options.disableHashCache
+            ? null
+            : await readCachedSourceSha256(sourcePath, sourceIdentity);
+          const digest =
+            cachedDigest ?? (await sha256File(destinationPath, { sizeBytes: expectedSizeNumber }));
           await assertSourceUnchanged(sourcePath, sourceIdentity);
           const finalCopyIdentity = await readSourceIdentity(destinationPath);
           if (!sameFileIdentity(clonedIdentity, finalCopyIdentity)) {
             await rm(destinationPath, { force: true }).catch(() => {});
             throw new Error('原片复制校验失败，请重新导出。');
           }
-          result.sha256 = dstDigest;
+          result.sha256 = digest;
           result.copyIdentity = finalCopyIdentity;
-          if (!options.disableHashCache) {
-            await writeCachedSourceSha256(sourcePath, sourceIdentity, dstDigest);
+          if (!cachedDigest && !options.disableHashCache) {
+            await writeCachedSourceSha256(sourcePath, sourceIdentity, digest);
           }
         },
       };
@@ -880,11 +1012,11 @@ export async function prepareSourceMaterial(
               copyIdentity: clonedIdentity,
               verify: async () => {
                 try {
-                  const dstDigest = options.onVerifyCopy
-                    ? await options.onVerifyCopy(destinationPath, reusable.sha256)
-                    : await sha256File(destinationPath, { sizeBytes: expectedSizeNumber });
-                  if (dstDigest !== reusable.sha256) {
-                    throw new Error('已验证副本摘要不一致。');
+                  if (options.onVerifyCopy) {
+                    const dstDigest = await options.onVerifyCopy(destinationPath, reusable.sha256);
+                    if (dstDigest !== reusable.sha256) {
+                      throw new Error('已验证副本摘要不一致。');
+                    }
                   }
                   const finalCopyIdentity = await readSourceIdentity(destinationPath);
                   if (!sameFileIdentity(clonedIdentity, finalCopyIdentity)) {
@@ -913,6 +1045,62 @@ export async function prepareSourceMaterial(
             };
             return result;
           }
+        }
+        // Zero-copy same-volume hardlink for immutable verified originals (essential for HFS+ / NTFS / ext4 external drives).
+        if (!options.disableHardlink) {
+          const linkedIdentity = await tryHardlinkVerifiedCopy(
+            reusable.copyPath,
+            destinationPath,
+            reusable.copyIdentity,
+          );
+          if (linkedIdentity) {
+            if (options.onAfterCopy) await options.onAfterCopy(destinationPath, sourceIdentity);
+            await assertSourceUnchanged(sourcePath, sourceIdentity);
+            const result: PreparedSourceMaterial = {
+              sha256: reusable.sha256,
+              strategy: 'reused-hardlink',
+              sourceIdentity,
+              copyIdentity: linkedIdentity,
+              verify: async () => {
+                try {
+                  if (options.onVerifyCopy) {
+                    const dstDigest = await options.onVerifyCopy(destinationPath, reusable.sha256);
+                    if (dstDigest !== reusable.sha256) {
+                      throw new Error('已验证硬链接副本摘要不一致。');
+                    }
+                  }
+                  const finalCopyIdentity = await readSourceIdentity(destinationPath);
+                  if (!sameImmutableInode(linkedIdentity, finalCopyIdentity)) {
+                    throw new Error('已验证硬链接副本身份不一致。');
+                  }
+                  await assertSourceUnchanged(sourcePath, sourceIdentity);
+                  result.copyIdentity = finalCopyIdentity;
+                } catch (error) {
+                  if (error instanceof Error && error.message.startsWith('Source changed')) {
+                    throw error;
+                  }
+                  await rm(destinationPath, { force: true }).catch(() => {});
+                  await assertSourceUnchanged(sourcePath, sourceIdentity);
+                  const fresh = await runStreamCopyAndVerify(
+                    sourcePath,
+                    destinationPath,
+                    sourceIdentity,
+                    srcStat.size,
+                    options,
+                  );
+                  result.strategy = 'stream-copy';
+                  result.sha256 = fresh.sha256;
+                  result.copyIdentity = fresh.copyIdentity;
+                }
+              },
+            };
+            return result;
+          }
+        }
+        // Only fall back to same-volume full byte copy when explicitly requested (e.g. tests with disableHardlink)
+        // because reading+writing+verifying on the same mechanical external drive is slower than copying directly from source.
+        if (!options.disableHardlink) {
+          throw new Error('skip-slow-same-volume-recopy');
         }
         const { sourceSha256, bytesCopied } = await streamCopyAndHash(
           reusable.copyPath,

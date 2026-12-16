@@ -7,12 +7,14 @@ import { randomUUID } from 'node:crypto';
 import {
   lstat,
   mkdir,
+  mkdtemp,
   realpath,
   rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 
 import { exactFrame, reuseByteIdenticalTimeline } from './exact-frame.ts';
@@ -41,7 +43,7 @@ import {
   type EvidenceSelection,
 } from '../review/evidence.ts';
 import { verifyVideo } from './frame-preview.ts';
-import { makeRangeVideo } from './range-video.ts';
+import { makeMultiSegmentRangeVideo, makeRangeVideo } from './range-video.ts';
 import { renderCaseSummary, type CaseSummarySnapshot } from './case-summary.ts';
 import { videoKeyframes } from './range-info.ts';
 import { ExportRangeEvidenceError, validateExportRange, type ExportRange } from './selected-range.ts';
@@ -317,7 +319,7 @@ export async function exportCase(
       file,
       id: file.id,
       fingerprint: index.fingerprint(file),
-      ...(await verifyVideo(file)),
+      ...(file.id === video.id ? timing : await verifyVideo(file)),
     })),
   );
   const chain = await contextChain(
@@ -421,9 +423,13 @@ export async function exportCase(
   );
   const duringDecoded = await exactFrame(duringSource.file.path, duringSelection.offsetSeconds, options.ffmpegPath ?? 'ffmpeg');
   const evidenceEventTime = new Date(videoTimeAt(duringSource, duringDecoded.offsetSeconds));
-  const outputRoot = resolve(
-    options.outputRoot ?? join(process.cwd(), '.data', 'output', 'cases'),
-  );
+  const outputRoot = await realpath(
+    resolve(options.outputRoot ?? join(process.cwd(), '.data', 'output', 'cases')),
+  ).catch(async () => {
+    const fallback = resolve(options.outputRoot ?? join(process.cwd(), '.data', 'output', 'cases'));
+    await mkdir(fallback, { recursive: true });
+    return realpath(fallback);
+  });
   await mkdir(outputRoot, { recursive: true });
   const caseId = `${caseStem(evidenceEventTime, fields.plate, timeZone)}_${randomUUID().slice(0, 8)}`;
   const temporaryPath = join(outputRoot, `.building-${caseId}`);
@@ -443,6 +449,21 @@ export async function exportCase(
     options.onProgress?.(stage);
   };
   const prepareSourceImpl = options.prepareSource ?? prepareSourceMaterial;
+
+  // Use a local fast-SSD staging directory when exporting onto an external volume so
+  // ffmpeg +faststart rewrites and two-pass temp files avoid slow external disk I/O.
+  let externalVideoStagingDir: string | undefined;
+  try {
+    const [tmpRootStat, dstStat] = await Promise.all([
+      stat(tmpdir(), { bigint: true }),
+      stat(temporaryPath, { bigint: true }),
+    ]);
+    if (tmpRootStat.dev !== dstStat.dev) {
+      externalVideoStagingDir = await mkdtemp(join(tmpdir(), `dashcam-desk-stage-${caseId.slice(0, 12)}-`));
+    }
+  } catch {
+    externalVideoStagingDir = undefined;
+  }
 
   try {
     const uploadPath = join(temporaryPath, 'upload.mp4');
@@ -571,12 +592,10 @@ export async function exportCase(
               Math.abs(readBack.gps.longitude - input.gps.longitude) > 1e-6)
           )
             throw new Error(`${frame.file} EXIF GPS verification failed.`);
-          const independentExif = await verifyEvidenceExif(
-            framePath,
-            readBack.dateTimeOriginal!,
-            exportGps,
-          );
-          const measuredQuality = await measureFrame(framePath).catch(() => null);
+          const [independentExif, measuredQuality] = await Promise.all([
+            verifyEvidenceExif(framePath, readBack.dateTimeOriginal!, exportGps),
+            measureFrame(framePath).catch(() => null),
+          ]);
           const frameOcr = matchingFrameOcr(
             input.recognition,
             frame.videoId,
@@ -649,6 +668,7 @@ export async function exportCase(
         input.muteAudio ?? true,
         {
           workDirectory: temporaryPath,
+          stagingDirectory: externalVideoStagingDir,
           targetBytes: maxVideoBytes,
           hardLimitBytes: maxVideoBytes,
           maxFps: options.material?.maxFps,
@@ -750,7 +770,8 @@ export async function exportCase(
       }
     };
 
-    const prepareOne = async (descriptor: SourceCopyDescriptor) => {
+    const sequentialHotVerifySlowDisk = !options.prepareSource;
+    const prepareOne = async (descriptor: SourceCopyDescriptor, awaitVerifyImmediately = false) => {
       if (copyAborted) return;
       const expectedSourceIdentity = initialIdentities.get(descriptor.sourceVideo.id)!;
       try {
@@ -782,6 +803,11 @@ export async function exportCase(
           }),
         );
         verifyPromises.push(verifyTask);
+        if (awaitVerifyImmediately) {
+          // Verify immediately while the just-written bytes are still hot in OS page cache (~97 ms)
+          // instead of thrashing an external HDD head with concurrent read-back + next-file write.
+          await verifyTask;
+        }
       } catch (error) {
         recordFailure(error);
         throw error;
@@ -806,11 +832,11 @@ export async function exportCase(
         });
 
       await trackTask(
-        runWithConcurrency(fastDescriptors, MAX_CONCURRENT_FAST_COPIES, prepareOne),
+        runWithConcurrency(fastDescriptors, MAX_CONCURRENT_FAST_COPIES, (desc) => prepareOne(desc, false)),
       );
       for (const descriptor of slowDescriptors) {
         if (copyAborted) break;
-        await trackTask(prepareOne(descriptor));
+        await trackTask(prepareOne(descriptor, sequentialHotVerifySlowDisk));
       }
       await Promise.all(verifyPromises);
       if (firstCopyFailure) throw firstCopyFailure;
@@ -925,20 +951,87 @@ export async function exportCase(
           }
         }
         if (!direct) {
-          const concatPath = join(temporaryPath, '.concat.txt');
-          joinedPath = join(temporaryPath, '.joined.mp4');
-          uploadSource = joinedPath;
-          await writeFile(concatPath, sourceRecords.map((source) => `file '${source.file}'`).join('\n'));
-          await run(options.ffmpegPath ?? 'ffmpeg', [
-            '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat',
-            '-safe', '0', '-i', concatPath, '-map', '0', '-c', 'copy', uploadSource,
-          ]);
-          await rm(concatPath);
+          // Fast multi-segment path: direct concat demuxer trim over only the touched segments,
+          // avoiding writing and re-reading a full multi-hundred-MB `.joined.mp4` file.
+          const touchedIndices: number[] = [];
+          const leadStart = Math.max(0, range.startSeconds - 2);
+          for (let i = 0; i < sourceRecords.length; i++) {
+            const seg = sourceRecords[i];
+            const segStart = joinedOffsets.get(seg.id)!;
+            const segEnd = segStart + seg.durationSeconds;
+            if (segEnd > leadStart + 0.001 && segStart < range.endSeconds - 0.001) {
+              touchedIndices.push(i);
+            }
+          }
+          const subFirst = touchedIndices.length ? touchedIndices[0] : 0;
+          const subLast = touchedIndices.length ? touchedIndices[touchedIndices.length - 1] : sourceRecords.length - 1;
+          const subSegments = sourceRecords.slice(subFirst, subLast + 1);
+          const subOffset = joinedOffsets.get(subSegments[0].id)!;
+          if (subSegments.length >= 2) {
+            reportProgress(3, '按选定范围导出并检查大小');
+            const directVideoStarted = performance.now();
+            const directConcat = await makeMultiSegmentRangeVideo(
+              options.ffmpegPath ?? 'ffmpeg',
+              subSegments.map((seg) => ({
+                path: join(temporaryPath, seg.file),
+                durationSeconds: seg.durationSeconds,
+                sizeBytes: seg.sizeBytes,
+              })),
+              uploadPath,
+              {
+                startSeconds: range.startSeconds - subOffset,
+                endSeconds: range.endSeconds - subOffset,
+              },
+              input.muteAudio ?? true,
+              {
+                workDirectory: temporaryPath,
+                stagingDirectory: externalVideoStagingDir,
+                targetBytes: maxVideoBytes,
+                hardLimitBytes: maxVideoBytes,
+                maxFps: options.material?.maxFps,
+                maxDurationSeconds: options.material?.maxDurationSeconds,
+                minVideoBitrate1080p: options.material?.minVideoBitrate1080p,
+                ssimFloor: options.material?.ssimFloor,
+                audioBitrate: options.material?.audioBitrate,
+                codec: input.uploadCodec,
+                requiredOffsets: requiredOffsets.map((offset) => offset - subOffset),
+                qualityOffsets: requiredOffsets.map((offset) => offset - subOffset),
+                onProgress: (stage) => reportProgress(3, stage),
+              },
+            );
+            if (directConcat) {
+              localEncodingResult = {
+                localEncoding: directConcat,
+                sourceOffset: subOffset,
+                range,
+                exportVideo: performance.now() - directVideoStarted,
+              };
+            }
+          }
+          if (!localEncodingResult) {
+            const concatPath = join(temporaryPath, '.concat.txt');
+            joinedPath = join(externalVideoStagingDir ?? temporaryPath, '.joined.mp4');
+            uploadSource = joinedPath;
+            const concatDir = externalVideoStagingDir ?? temporaryPath;
+            const concatLines = sourceRecords.map((source) => {
+              const p = externalVideoStagingDir ? join(temporaryPath, source.file) : source.file;
+              return `file '${p.replaceAll("'", "'\\''")}'`;
+            });
+            await writeFile(concatPath, concatLines.join('\n'));
+            await run(options.ffmpegPath ?? 'ffmpeg', [
+              '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat',
+              '-safe', '0', '-i', concatPath, '-map', '0', '-c', 'copy', uploadSource,
+            ]);
+            await rm(concatPath);
+            void concatDir;
+          }
         }
       }
-      localEncodingResult = await trackTask(
-        runSingleDirectEncode(uploadSource, sourceOffset, range, requiredOffsets),
-      );
+      if (!localEncodingResult) {
+        localEncodingResult = await trackTask(
+          runSingleDirectEncode(uploadSource, sourceOffset, range, requiredOffsets),
+        );
+      }
     }
 
     const { localEncoding, sourceOffset, exportVideo } = localEncodingResult;
@@ -950,8 +1043,11 @@ export async function exportCase(
         ...(Number.isFinite(frame.comparedSourceOffset) ? {comparedSourceOffset: frame.comparedSourceOffset! + sourceOffset} : {}),
       }))};
     };
+    const { outputSha256: precomputedUploadSha256, ...cleanLocalEncoding } = localEncoding as typeof localEncoding & {
+      outputSha256?: string;
+    };
     const encoding = {
-      ...localEncoding,
+      ...cleanLocalEncoding,
       startOffsetSeconds: localEncoding.startOffsetSeconds + sourceOffset,
       requestedRange: range,
       alignedRange: {
@@ -983,7 +1079,8 @@ export async function exportCase(
         ) ?? sourceRecords[0];
       return videoTimeAt(segment, offset - joinedOffsets.get(segment.id)!, end);
     };
-    const uploadSha256 = await sha256File(uploadPath, { sizeBytes: uploadStat.size });
+    const uploadSha256 =
+      precomputedUploadSha256 ?? (await sha256File(uploadPath, { sizeBytes: uploadStat.size }));
     const metadata = {
       schemaVersion: 1,
       reportingChannel: material.channel,
@@ -1184,5 +1281,14 @@ export async function exportCase(
       retryDelay: 100,
     }).catch(() => {});
     throw error;
+  } finally {
+    if (externalVideoStagingDir) {
+      await rm(externalVideoStagingDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      }).catch(() => {});
+    }
   }
 }

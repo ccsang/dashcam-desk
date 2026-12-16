@@ -152,6 +152,18 @@ export async function reuseByteIdenticalTimeline(source:string,copy:string) {
   if (sourceFast) setBoundedCache(fastCache, cacheKey(copy, copyInfo, 'ffprobe'), sourceFast);
   const sourceDecoded = decodedCache.get(cacheKey(source, sourceInfo));
   if (sourceDecoded) setBoundedCache(decodedCache, cacheKey(copy, copyInfo), sourceDecoded);
+  const sourceFramePrefix = JSON.stringify([source, sourceInfo.ino, sourceInfo.size, sourceInfo.mtimeMs, sourceInfo.ctimeMs]).slice(0, -1) + ',';
+  const copyFramePrefix = JSON.stringify([copy, copyInfo.ino, copyInfo.size, copyInfo.mtimeMs, copyInfo.ctimeMs]).slice(0, -1) + ',';
+  for (const [entryKey, entryValue] of [...decodedFrames.entries()]) {
+    if (entryKey.startsWith(sourceFramePrefix)) {
+      const mirroredKey = copyFramePrefix + entryKey.slice(sourceFramePrefix.length);
+      if (!decodedFrames.has(mirroredKey)) {
+        if (decodedFrames.size >= 48) decodedFrames.delete(decodedFrames.keys().next().value!);
+        decodedFrames.set(mirroredKey, entryValue);
+        void entryValue.catch(() => decodedFrames.delete(mirroredKey));
+      }
+    }
+  }
 }
 
 export async function hasConstantFrameRate(path:string,rate:number) {
