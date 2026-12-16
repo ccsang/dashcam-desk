@@ -10,14 +10,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -301,5 +305,205 @@ func TestUpdaterPrefsPersistence(t *testing.T) {
 	reloaded := newAppUpdater(profile, "test", false)
 	if reloaded.State().AutomaticChecks {
 		t.Fatal("expected persisted AutomaticChecks=false after reload")
+	}
+}
+
+func waitForUpdaterState(t *testing.T, mgr *appUpdaterManager, wantStatus string) AppUpdateState {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		state := mgr.State()
+		if state.Status == wantStatus {
+			return state
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for status %q, got %+v", wantStatus, mgr.State())
+	return AppUpdateState{}
+}
+
+func waitForEmittedStatus(t *testing.T, mu *sync.Mutex, emitted *[]AppUpdateState, wantStatus string) []AppUpdateState {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(*emitted)
+		if n > 0 && (*emitted)[n-1].Status == wantStatus {
+			cp := append([]AppUpdateState(nil), (*emitted)...)
+			mu.Unlock()
+			return cp
+		}
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("timed out waiting for emitted terminal status %q, got %+v", wantStatus, *emitted)
+	return nil
+}
+
+func TestUpdaterManagerDownloadTransitionsToReadyAndRelaunches(t *testing.T) {
+	mgr := newAppUpdater(t.TempDir(), "test", false)
+	mgr.mu.Lock()
+	mgr.state.Enabled = true
+	mgr.state.UnavailableReason = ""
+	mgr.mu.Unlock()
+
+	var emitMu sync.Mutex
+	var emitted []AppUpdateState
+	mgr.emitHook = func(state AppUpdateState) {
+		emitMu.Lock()
+		emitted = append(emitted, state)
+		emitMu.Unlock()
+	}
+	mgr.checkFn = func(context.Context) (*pendingUpdateHandle, error) {
+		return &pendingUpdateHandle{
+			manifest: updateManifest{
+				Version: "0.2.13",
+				Notes:   "Fix updater transition",
+				Date:    "2026-12-16T15:00:00Z",
+				Size:    1000,
+			},
+		}, nil
+	}
+	mgr.installFn = func(ctx context.Context, pending *pendingUpdateHandle, progress func(downloaded, total int64)) (stagedPackagePaths, error) {
+		if ctx.Err() != nil {
+			t.Fatalf("expected active context during install, got %v", ctx.Err())
+		}
+		progress(400, 1000)
+		progress(1000, 1000)
+		return stagedPackagePaths{workDir: "/tmp/work", appDir: "/tmp/work/app"}, nil
+	}
+
+	var relaunchedVersion string
+	var onReadyQuitCalled bool
+	mgr.onReadyQuit = func() { onReadyQuitCalled = true }
+	mgr.relaunchFn = func(work, app, version string, _ func()) error {
+		if work != "/tmp/work" || app != "/tmp/work/app" {
+			t.Fatalf("unexpected staged paths: work=%q app=%q", work, app)
+		}
+		relaunchedVersion = version
+		return nil
+	}
+
+	checked, err := mgr.Check(context.Background(), true)
+	if err != nil || checked.Status != "available" || checked.AvailableVersion != "0.2.13" {
+		t.Fatalf("Check failed: state=%+v err=%v", checked, err)
+	}
+
+	dlState, err := mgr.StartDownload()
+	if err != nil || dlState.Status != "downloading" {
+		t.Fatalf("StartDownload failed: state=%+v err=%v", dlState, err)
+	}
+
+	ready := waitForUpdaterState(t, mgr, "ready")
+	if ready.DownloadedBytes != 1000 || ready.TotalBytes != 1000 || ready.Error != "" {
+		t.Fatalf("unexpected ready state: %+v", ready)
+	}
+
+	history := waitForEmittedStatus(t, &emitMu, &emitted, "ready")
+	if history[len(history)-1].Status != "ready" {
+		t.Fatalf("expected final emitted status ready, got %+v", history)
+	}
+
+	// Subsequent Check / StartDownload must keep the ready state.
+	rechecked, err := mgr.Check(context.Background(), true)
+	if err != nil || rechecked.Status != "ready" {
+		t.Fatalf("Check while ready should stay ready: state=%+v err=%v", rechecked, err)
+	}
+	redownload, err := mgr.StartDownload()
+	if err != nil || redownload.Status != "ready" {
+		t.Fatalf("StartDownload while ready should stay ready: state=%+v err=%v", redownload, err)
+	}
+
+	started, err := mgr.RelaunchToApply(nil, nil)
+	if err != nil || !started {
+		t.Fatalf("RelaunchToApply failed: started=%v err=%v", started, err)
+	}
+	if !onReadyQuitCalled || relaunchedVersion != "0.2.13" {
+		t.Fatalf("expected onReadyQuit and relaunch for 0.2.13, got quit=%v version=%q", onReadyQuitCalled, relaunchedVersion)
+	}
+}
+
+func TestUpdaterManagerCancelDownloadReturnsToAvailable(t *testing.T) {
+	mgr := newAppUpdater(t.TempDir(), "test", false)
+	mgr.mu.Lock()
+	mgr.state.Enabled = true
+	mgr.state.Status = "available"
+	mgr.state.AvailableVersion = "0.2.13"
+	mgr.pending = &pendingUpdateHandle{
+		manifest: updateManifest{Version: "0.2.13", Size: 2048},
+	}
+	mgr.mu.Unlock()
+
+	started := make(chan struct{})
+	mgr.installFn = func(ctx context.Context, _ *pendingUpdateHandle, _ func(int64, int64)) (stagedPackagePaths, error) {
+		close(started)
+		<-ctx.Done()
+		return stagedPackagePaths{}, ctx.Err()
+	}
+
+	if _, err := mgr.StartDownload(); err != nil {
+		t.Fatalf("StartDownload failed: %v", err)
+	}
+	<-started
+	mgr.CancelDownload()
+
+	state := waitForUpdaterState(t, mgr, "available")
+	if state.DownloadedBytes != 0 || state.Error != "" {
+		t.Fatalf("expected clean available state after cancel, got %+v", state)
+	}
+}
+
+func TestUpdaterManagerDownloadErrorReportsError(t *testing.T) {
+	mgr := newAppUpdater(t.TempDir(), "test", false)
+	mgr.mu.Lock()
+	mgr.state.Enabled = true
+	mgr.state.Status = "available"
+	mgr.state.AvailableVersion = "0.2.13"
+	mgr.pending = &pendingUpdateHandle{
+		manifest: updateManifest{Version: "0.2.13", Size: 2048},
+	}
+	mgr.mu.Unlock()
+
+	mgr.installFn = func(context.Context, *pendingUpdateHandle, func(int64, int64)) (stagedPackagePaths, error) {
+		return stagedPackagePaths{}, errors.New("the update is not signed with the app's key")
+	}
+
+	if _, err := mgr.StartDownload(); err != nil {
+		t.Fatalf("StartDownload failed: %v", err)
+	}
+	state := waitForUpdaterState(t, mgr, "error")
+	if !strings.Contains(state.Error, "签名校验失败") {
+		t.Fatalf("expected formatted signature error, got %+v", state)
+	}
+}
+
+func TestUpdaterManagerRelaunchAbortedByPrepareWindowResetsState(t *testing.T) {
+	mgr := newAppUpdater(t.TempDir(), "test", false)
+	mgr.mu.Lock()
+	mgr.state.Enabled = true
+	mgr.state.Status = "ready"
+	mgr.stagedVersion = "0.2.13"
+	mgr.window = &mygo.Window{}
+	mgr.mu.Unlock()
+
+	var relaunchCalls int
+	mgr.relaunchFn = func(string, string, string, func()) error {
+		relaunchCalls++
+		return nil
+	}
+
+	started, err := mgr.RelaunchToApply(func(*mygo.Window) bool { return false }, nil)
+	if err != nil || started {
+		t.Fatalf("expected aborted relaunch (false, nil), got (%v, %v)", started, err)
+	}
+	if relaunchCalls != 0 {
+		t.Fatalf("relaunchFn must not run when prepareWindow returns false")
+	}
+
+	started, err = mgr.RelaunchToApply(func(*mygo.Window) bool { return true }, nil)
+	if err != nil || !started || relaunchCalls != 1 {
+		t.Fatalf("expected retry after abort to succeed, got started=%v err=%v calls=%d", started, err, relaunchCalls)
 	}
 }

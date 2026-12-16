@@ -412,15 +412,63 @@ function DashboardContent() {
   const desktopChannel = typeof window !== 'undefined' ? window.evidenceDesktop?.channel : undefined;
   const brandName = appBrandName(resolvedLocale, desktopChannel);
   const [appUpdateState, setAppUpdateState] = React.useState<AppUpdateState | null>(null);
+  const [updateReadyPromptOpen, setUpdateReadyPromptOpen] = React.useState(false);
+  const [relaunchingUpdate, setRelaunchingUpdate] = React.useState(false);
+  const [relaunchUpdateError, setRelaunchUpdateError] = React.useState('');
+  const prevUpdateStatusRef = React.useRef<AppUpdateState['status'] | undefined>(undefined);
+  const applyAppUpdateState = React.useCallback((next: AppUpdateState | null | undefined) => {
+    if (!next) return;
+    setAppUpdateState((current) => {
+      if (
+        current?.status === 'ready' &&
+        next.status === 'downloading' &&
+        current.availableVersion === next.availableVersion
+      ) {
+        return current;
+      }
+      if (
+        current?.status === 'downloading' &&
+        next.status === 'downloading' &&
+        current.availableVersion === next.availableVersion &&
+        next.downloadedBytes < current.downloadedBytes
+      ) {
+        return current;
+      }
+      return next;
+    });
+  }, []);
+  const relaunchForUpdate = React.useCallback(async () => {
+    const updater = typeof window !== 'undefined' ? window.evidenceDesktop?.appUpdater : undefined;
+    if (!updater || relaunchingUpdate) return;
+    setRelaunchingUpdate(true);
+    setRelaunchUpdateError('');
+    try {
+      const started = await updater.relaunch();
+      if (!started) {
+        setRelaunchingUpdate(false);
+      }
+    } catch (error) {
+      setRelaunchingUpdate(false);
+      setRelaunchUpdateError(getErrorMessage(error, '无法重启应用，请手动退出后重新打开以完成更新。'));
+    }
+  }, [relaunchingUpdate]);
+  React.useEffect(() => {
+    const prev = prevUpdateStatusRef.current;
+    prevUpdateStatusRef.current = appUpdateState?.status;
+    if (prev === 'downloading' && appUpdateState?.status === 'ready') {
+      setRelaunchUpdateError('');
+      setUpdateReadyPromptOpen(true);
+    }
+  }, [appUpdateState?.status]);
   React.useEffect(() => {
     const updater = typeof window !== 'undefined' ? window.evidenceDesktop?.appUpdater : undefined;
     if (!updater) return;
     let active = true;
     void updater.getState().then(next => {
-      if (active && next) setAppUpdateState(next);
+      if (active && next) applyAppUpdateState(next);
     }).catch(() => {});
     const offState = updater.onState?.(next => {
-      if (active && next) setAppUpdateState(next);
+      if (active && next) applyAppUpdateState(next);
     });
     const offOpen = updater.onOpenRequest?.(() => {
       if (active) setDesktopView('settings');
@@ -430,7 +478,7 @@ function DashboardContent() {
       offState?.();
       offOpen?.();
     };
-  }, []);
+  }, [applyAppUpdateState]);
   React.useEffect(() => {
     if (typeof document === 'undefined') return;
     document.title = brandName;
@@ -3586,20 +3634,24 @@ function DashboardContent() {
                   <AppUpdateCard
                     locale={resolvedLocale}
                     state={appUpdateState}
+                    relaunching={relaunchingUpdate}
+                    relaunchError={relaunchUpdateError}
                     onCheck={() => {
-                      void window.evidenceDesktop?.appUpdater?.check().then(setAppUpdateState).catch(() => {});
+                      setRelaunchUpdateError('');
+                      void window.evidenceDesktop?.appUpdater?.check().then(applyAppUpdateState).catch(() => {});
                     }}
                     onDownload={() => {
-                      void window.evidenceDesktop?.appUpdater?.download().then(setAppUpdateState).catch(() => {});
+                      setRelaunchUpdateError('');
+                      void window.evidenceDesktop?.appUpdater?.download().then(applyAppUpdateState).catch(() => {});
                     }}
                     onCancel={() => {
-                      void window.evidenceDesktop?.appUpdater?.cancel().then(setAppUpdateState).catch(() => {});
+                      void window.evidenceDesktop?.appUpdater?.cancel().then(applyAppUpdateState).catch(() => {});
                     }}
                     onRelaunch={() => {
-                      void window.evidenceDesktop?.appUpdater?.relaunch().catch(() => {});
+                      void relaunchForUpdate();
                     }}
                     onToggleAutoCheck={(enabled) => {
-                      void window.evidenceDesktop?.appUpdater?.setAutoCheck(enabled).then(setAppUpdateState).catch(() => {});
+                      void window.evidenceDesktop?.appUpdater?.setAutoCheck(enabled).then(applyAppUpdateState).catch(() => {});
                     }}
                   />
                 </div>
@@ -4776,6 +4828,53 @@ function DashboardContent() {
             </>
           ) : null}
         </section>
+      ) : null}
+      {mygo ? (
+        <Dialog
+          open={updateReadyPromptOpen && appUpdateState?.status === 'ready'}
+          onOpenChange={(open) => {
+            if (!relaunchingUpdate) setUpdateReadyPromptOpen(open);
+          }}
+        >
+          <DialogContent showCloseButton={!relaunchingUpdate}>
+            <DialogTitle>
+              {resolvedLocale === 'en'
+                ? `Update v${appUpdateState?.availableVersion ?? ''} Ready`
+                : `新版本 v${appUpdateState?.availableVersion ?? ''} 已准备就绪`}
+            </DialogTitle>
+            <p className="text-sm text-muted-foreground">
+              {resolvedLocale === 'en'
+                ? 'The update has been downloaded and verified. Restart now to complete installation.'
+                : '更新包已下载并校验完成，重启应用后将自动完成安装并打开新版本。'}
+            </p>
+            {relaunchUpdateError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {relaunchUpdateError}
+              </p>
+            ) : null}
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                disabled={relaunchingUpdate}
+                onClick={() => setUpdateReadyPromptOpen(false)}
+              >
+                {resolvedLocale === 'en' ? 'Later' : '稍后重启'}
+              </Button>
+              <Button
+                disabled={relaunchingUpdate}
+                onClick={() => void relaunchForUpdate()}
+              >
+                {relaunchingUpdate
+                  ? resolvedLocale === 'en'
+                    ? 'Restarting…'
+                    : '正在重启并安装…'
+                  : resolvedLocale === 'en'
+                    ? 'Restart Now'
+                    : '立即重启并更新'}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
       ) : null}
       {mygo ? <Sheet open={tasksOpen} onOpenChange={setTasksOpen}>
         <SheetContent className="mygo-task-sheet" finalFocus={() => tasksTriggerRef.current ?? false} showCloseButton={false}>

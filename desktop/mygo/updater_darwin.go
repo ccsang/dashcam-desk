@@ -56,10 +56,11 @@ func platformInstallUpdate(
 	return stagedPackagePaths{}, nil
 }
 
-func platformTriggerRelaunch(_ string, _ string, _ string, releaseRuntime func()) error {
-	if releaseRuntime != nil {
-		releaseRuntime()
-	}
+func platformTriggerRelaunch(_ string, _ string, _ string, _ func()) error {
+	// On macOS, mygo.App.Relaunch() runs the standard quit sequence (which fires
+	// OnWillQuit to shut down the local Node runtime cleanly) before staging the
+	// relaunch flag for the helper. Killing the runtime before Relaunch() would
+	// leave the app broken if quit is canceled.
 	mygo.App.Relaunch()
 	return nil
 }

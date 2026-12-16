@@ -28,6 +28,8 @@ function unavailableText(reason: AppUpdateState['unavailableReason'], en: boolea
 export function AppUpdateCard({
   locale,
   state,
+  relaunching = false,
+  relaunchError = '',
   onCheck,
   onDownload,
   onCancel,
@@ -36,6 +38,8 @@ export function AppUpdateCard({
 }: {
   locale: AppLocale;
   state: AppUpdateState | null;
+  relaunching?: boolean;
+  relaunchError?: string;
   onCheck: () => void;
   onDownload: () => void;
   onCancel: () => void;
@@ -48,6 +52,8 @@ export function AppUpdateCard({
   const downloading = state.status === 'downloading';
   const available = state.status === 'available';
   const ready = state.status === 'ready';
+  const preparingInstall =
+    downloading && state.totalBytes > 0 && state.downloadedBytes >= state.totalBytes;
   const percent =
     state.totalBytes > 0
       ? Math.min(100, Math.floor((state.downloadedBytes / state.totalBytes) * 100))
@@ -67,16 +73,18 @@ export function AppUpdateCard({
         </div>
 
         {!state.enabled ? null : ready ? (
-          <Button size="sm" onClick={onRelaunch}>
-            {en ? 'Restart to Update' : '重启并更新'}
+          <Button size="sm" disabled={relaunching} onClick={onRelaunch}>
+            {relaunching
+              ? en ? 'Restarting…' : '正在重启并安装…'
+              : en ? 'Restart to Update' : '重启并更新'}
           </Button>
         ) : downloading ? (
-          <Button size="sm" variant="outline" onClick={onCancel}>
+          <Button size="sm" variant="outline" disabled={preparingInstall} onClick={onCancel}>
             {en ? 'Cancel' : '取消'}
           </Button>
         ) : available ? (
           <Button size="sm" onClick={onDownload}>
-            {en ? 'Download Update' : '下载更新'}
+            {en ? 'Download & Install' : '下载并安装'}
           </Button>
         ) : (
           <Button size="sm" variant="outline" disabled={checking} onClick={onCheck}>
@@ -111,9 +119,13 @@ export function AppUpdateCard({
             <output aria-live="polite" className="block space-y-1.5">
               <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
                 <span>
-                  {en
-                    ? `Downloading v${state.availableVersion}…`
-                    : `正在下载 v${state.availableVersion}…`}
+                  {preparingInstall
+                    ? en
+                      ? `Verifying and preparing v${state.availableVersion}…`
+                      : `下载完成，正在校验并准备安装 v${state.availableVersion}…`
+                    : en
+                      ? `Downloading v${state.availableVersion}…`
+                      : `正在下载 v${state.availableVersion}…`}
                 </span>
                 <span>
                   {state.totalBytes > 0
@@ -138,9 +150,9 @@ export function AppUpdateCard({
             </output>
           ) : null}
 
-          {state.status === 'error' && state.error ? (
+          {(state.status === 'error' && state.error) || relaunchError ? (
             <p role="alert" className="text-xs text-destructive">
-              {state.error}
+              {relaunchError || state.error}
             </p>
           ) : null}
 

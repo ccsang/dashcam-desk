@@ -104,6 +104,12 @@ type appUpdaterManager struct {
 	lifetime       context.Context
 	relaunching    bool
 	onReadyQuit    func()
+	emitQueue      []AppUpdateState
+	emitRunning    bool
+	checkFn        func(context.Context) (*pendingUpdateHandle, error)
+	installFn      func(context.Context, *pendingUpdateHandle, func(downloaded, total int64)) (stagedPackagePaths, error)
+	relaunchFn     func(string, string, string, func()) error
+	emitHook       func(AppUpdateState)
 }
 
 func newAppUpdater(profileDir, channel string, smoke bool) *appUpdaterManager {
@@ -180,12 +186,33 @@ func (m *appUpdaterManager) bindWindow(win *mygo.Window, onReadyQuit func()) {
 }
 
 func (m *appUpdaterManager) emitLocked() {
-	win := m.window
-	state := m.state
-	if win != nil && !win.IsDestroyed() {
-		go func() {
+	m.emitQueue = append(m.emitQueue, m.state)
+	if m.emitRunning {
+		return
+	}
+	m.emitRunning = true
+	go m.drainEmitQueue()
+}
+
+func (m *appUpdaterManager) drainEmitQueue() {
+	for {
+		m.mu.Lock()
+		if len(m.emitQueue) == 0 {
+			m.emitRunning = false
+			m.mu.Unlock()
+			return
+		}
+		state := m.emitQueue[0]
+		m.emitQueue = m.emitQueue[1:]
+		win := m.window
+		emitHook := m.emitHook
+		m.mu.Unlock()
+
+		if emitHook != nil {
+			emitHook(state)
+		} else if win != nil && !win.IsDestroyed() {
 			_ = appUpdateStateEvent.Emit(win, state)
-		}()
+		}
 	}
 }
 
@@ -268,13 +295,17 @@ func (m *appUpdaterManager) Check(ctx context.Context, userInitiated bool) (AppU
 	m.checking = true
 	m.state.Status = "checking"
 	m.state.Error = ""
+	checkFn := m.checkFn
+	if checkFn == nil {
+		checkFn = platformCheckUpdate
+	}
 	m.emitLocked()
 	m.mu.Unlock()
 
 	checkCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
-	pending, err := platformCheckUpdate(checkCtx)
+	pending, err := checkFn(checkCtx)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	m.mu.Lock()
@@ -359,8 +390,15 @@ func (m *appUpdaterManager) StartDownload() (AppUpdateState, error) {
 }
 
 func (m *appUpdaterManager) runDownload(ctx context.Context, pending *pendingUpdateHandle) {
+	m.mu.Lock()
+	installFn := m.installFn
+	if installFn == nil {
+		installFn = platformInstallUpdate
+	}
+	m.mu.Unlock()
+
 	var lastEmit time.Time
-	staged, err := platformInstallUpdate(ctx, pending, func(downloaded, total int64) {
+	staged, err := installFn(ctx, pending, func(downloaded, total int64) {
 		now := time.Now()
 		if downloaded < total && !lastEmit.IsZero() && now.Sub(lastEmit) < 120*time.Millisecond {
 			return
@@ -377,13 +415,20 @@ func (m *appUpdaterManager) runDownload(ctx context.Context, pending *pendingUpd
 		m.mu.Unlock()
 	})
 
+	// Evaluate cancellation BEFORE calling m.downloadCancel(), otherwise
+	// canceling dlCtx here would make ctx.Err() == context.Canceled always true
+	// and falsely roll every completed download back to "available".
+	wasCanceled := errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.downloadCancel != nil {
-		m.downloadCancel()
-		m.downloadCancel = nil
+	cancel := m.downloadCancel
+	m.downloadCancel = nil
+	if cancel != nil {
+		defer cancel()
 	}
-	if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
+	defer m.mu.Unlock()
+
+	if wasCanceled {
 		m.state.Status = "available"
 		m.state.DownloadedBytes = 0
 		m.state.Error = ""
@@ -432,6 +477,10 @@ func (m *appUpdaterManager) RelaunchToApply(prepareWindow func(*mygo.Window) boo
 	stagedApp := m.stagedApp
 	newVersion := m.stagedVersion
 	onReadyQuit := m.onReadyQuit
+	relaunchFn := m.relaunchFn
+	if relaunchFn == nil {
+		relaunchFn = platformTriggerRelaunch
+	}
 	m.relaunching = true
 	m.mu.Unlock()
 
@@ -446,7 +495,7 @@ func (m *appUpdaterManager) RelaunchToApply(prepareWindow func(*mygo.Window) boo
 		onReadyQuit()
 	}
 
-	if err := platformTriggerRelaunch(stagedWork, stagedApp, newVersion, releaseRuntime); err != nil {
+	if err := relaunchFn(stagedWork, stagedApp, newVersion, releaseRuntime); err != nil {
 		m.mu.Lock()
 		m.relaunching = false
 		m.state.Status = "error"

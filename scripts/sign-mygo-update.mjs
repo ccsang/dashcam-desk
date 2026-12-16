@@ -231,7 +231,7 @@ export async function packageAndSignUpdate({
 
   const manifest = {
     version: cleanVersion,
-    notes: String(notes ?? ''),
+    notes: sanitizeInAppReleaseNotes(notes),
     date,
     url: `${normalizedBase}/${archiveName}`,
     size,
@@ -261,17 +261,29 @@ export async function verifyUpdateManifest({ manifestPath, archivePath, publicKe
 }
 
 /**
+ * Strip web-only manual download guides and checksum sections from GitHub Release notes
+ * so the in-app updater card only shows release changelog items.
+ */
+export function sanitizeInAppReleaseNotes(notes) {
+  let text = String(notes ?? '').replace(/\r\n/gu, '\n');
+  text = text.replace(/\n---\s*\n+#{2,4}\s*(?:下载指引|Downloads)[\s\S]*$/iu, '');
+  text = text.replace(/\n#{2,4}\s*安装包选择说明[\s\S]*?(?=\n#{2,4}\s|\n---\s*\n|$)/iu, '');
+  return text.trim();
+}
+
+/**
  * Inject generated release notes into all `update-*.json` manifests inside `distDir`.
  */
 export async function injectReleaseNotes({ dir, notes }) {
   const resolvedDir = resolve(dir);
   const entries = await readdir(resolvedDir);
+  const sanitizedNotes = sanitizeInAppReleaseNotes(notes);
   const updated = [];
   for (const name of entries) {
     if (!/^update-[a-z0-9-]+\.json$/u.test(name)) continue;
     const filePath = join(resolvedDir, name);
     const parsed = JSON.parse(await readFile(filePath, 'utf8'));
-    parsed.notes = String(notes ?? '');
+    parsed.notes = sanitizedNotes;
     await writeFile(filePath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
     updated.push(filePath);
   }
