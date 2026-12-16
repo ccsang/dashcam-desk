@@ -26,6 +26,7 @@ import {
   allVideosAnchorId,
 } from '../plugins/builtin/anchor-all-videos/index.ts';
 import {
+  defaultVideoAnchorOffset,
   isLockedVideoFile,
   lockedVideoAnchorDetector,
   lockedVideoAnchorId,
@@ -69,6 +70,16 @@ void test('isLockedVideoFile recognizes common dashcam emergency/locked folders 
   assert.equal(isLockedVideoFile('Normal/EV20260904-120004-0001F.MP4', 'EV20260904-120004-0001F.MP4'), true);
   assert.equal(isLockedVideoFile('Normal/20260904_120000_00001_N_A.MP4', '20260904_120000_00001_N_A.MP4'), false);
   assert.equal(isLockedVideoFile('Movie/NO20260904-120000-00001F.MP4', 'NO20260904-120000-00001F.MP4'), false);
+});
+
+void test('defaultVideoAnchorOffset bounds normal, fractional, and non-finite durations', () => {
+  assert.equal(defaultVideoAnchorOffset(undefined), 0);
+  assert.equal(defaultVideoAnchorOffset(0), 0);
+  assert.equal(defaultVideoAnchorOffset(-5), 0);
+  assert.equal(defaultVideoAnchorOffset(Number.NaN), 0);
+  assert.equal(defaultVideoAnchorOffset(Number.POSITIVE_INFINITY), 0);
+  assert.equal(defaultVideoAnchorOffset(7.333), 3.67);
+  assert.equal(defaultVideoAnchorOffset(60), 15);
 });
 
 void test('event.anchor@1 built-in plugins register, support default selection, and keep historical cases working', async () => {

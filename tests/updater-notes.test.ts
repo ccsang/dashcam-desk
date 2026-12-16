@@ -8,7 +8,7 @@ import {
   sanitizeInAppReleaseNotes,
 } from '../scripts/sign-mygo-update.mjs';
 
-test('sanitizeInAppReleaseNotes removes web download guides and checksum sections', () => {
+void test('sanitizeInAppReleaseNotes removes web download guides and checksum sections', () => {
   const raw = [
     '## 更新亮点',
     '- 修复自动更新下载完成后无法切换至重启安装的问题。',
@@ -35,7 +35,7 @@ test('sanitizeInAppReleaseNotes removes web download guides and checksum section
   assert.doesNotMatch(cleaned, /macOS-Apple-Silicon\.dmg/);
 });
 
-test('injectReleaseNotes writes sanitized notes to update manifests only', async () => {
+void test('injectReleaseNotes writes sanitized notes to update manifests only', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dashcam-updater-notes-'));
   try {
     const manifestPath = join(dir, 'update-darwin-arm64.json');

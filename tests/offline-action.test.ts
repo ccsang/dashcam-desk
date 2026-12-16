@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveOfflineFooterAction } from '../lib/review/offline-action.ts';
 
-test('resolveOfflineFooterAction: exporting state takes top priority', () => {
+void test('resolveOfflineFooterAction: exporting state takes top priority', () => {
   assert.deepEqual(
     resolveOfflineFooterAction({
       caseState: 'offline_pending',
@@ -17,7 +17,7 @@ test('resolveOfflineFooterAction: exporting state takes top priority', () => {
   );
 });
 
-test('resolveOfflineFooterAction: missing required fields prompt fix_readiness', () => {
+void test('resolveOfflineFooterAction: missing required fields prompt fix_readiness', () => {
   assert.deepEqual(
     resolveOfflineFooterAction({
       caseState: 'offline_pending',
@@ -32,7 +32,7 @@ test('resolveOfflineFooterAction: missing required fields prompt fix_readiness',
   );
 });
 
-test('resolveOfflineFooterAction: prompts export before any export exists', () => {
+void test('resolveOfflineFooterAction: prompts export before any export exists', () => {
   assert.deepEqual(
     resolveOfflineFooterAction({
       caseState: 'offline_pending',
@@ -47,7 +47,7 @@ test('resolveOfflineFooterAction: prompts export before any export exists', () =
   );
 });
 
-test('resolveOfflineFooterAction: switches automatically to 线下举报 when current export matches draft', () => {
+void test('resolveOfflineFooterAction: switches automatically to 线下举报 when current export matches draft', () => {
   assert.deepEqual(
     resolveOfflineFooterAction({
       caseState: 'offline_pending',
@@ -62,7 +62,7 @@ test('resolveOfflineFooterAction: switches automatically to 线下举报 when cu
   );
 });
 
-test('resolveOfflineFooterAction: prompts re-export when draft changed after export or save is still pending', () => {
+void test('resolveOfflineFooterAction: prompts re-export when draft changed after export or save is still pending', () => {
   assert.deepEqual(
     resolveOfflineFooterAction({
       caseState: 'offline_pending',
@@ -103,7 +103,7 @@ test('resolveOfflineFooterAction: prompts re-export when draft changed after exp
   );
 });
 
-test('resolveOfflineFooterAction: returns to 线下举报 if edited back to match exported fingerprint', () => {
+void test('resolveOfflineFooterAction: returns to 线下举报 if edited back to match exported fingerprint', () => {
   assert.deepEqual(
     resolveOfflineFooterAction({
       caseState: 'offline_pending',
@@ -118,7 +118,7 @@ test('resolveOfflineFooterAction: returns to 线下举报 if edited back to matc
   );
 });
 
-test('resolveOfflineFooterAction: shows 查看线下举报 outline button once reported', () => {
+void test('resolveOfflineFooterAction: shows 查看线下举报 outline button once reported', () => {
   assert.deepEqual(
     resolveOfflineFooterAction({
       caseState: 'offline_reported',
