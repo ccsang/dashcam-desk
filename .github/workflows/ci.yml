@@ -34,3 +34,5 @@ jobs:
         run: pnpm test
       - name: Local build
         run: pnpm build:local
+      - name: Local E2E tests
+        run: pnpm test:local
