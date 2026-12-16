@@ -92,9 +92,11 @@ jobs:
           - os: macos-15
             arch: arm64
             mach_arch: arm64
+            asset_label: macOS-Apple-Silicon
           - os: macos-15-intel
             arch: amd64
             mach_arch: x86_64
+            asset_label: macOS-Intel
     steps:
       - uses: actions/checkout@v7
 
@@ -237,6 +239,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           TARGET_ARCH: ${{ matrix.arch }}
+          ASSET_LABEL: ${{ matrix.asset_label }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -248,8 +251,8 @@ jobs:
           APP_PATH="$RUNNER_TEMP/out/Dashcam Desk.app"
           ARTIFACTS_DIR="$RUNNER_TEMP/artifacts"
           DMG_STAGING="$RUNNER_TEMP/dmg-staging"
-          DMG_NAME="dashcam-desk-v${RELEASE_VERSION}-darwin-${TARGET_ARCH}.dmg"
-          ZIP_NAME="dashcam-desk-v${RELEASE_VERSION}-darwin-${TARGET_ARCH}.zip"
+          DMG_NAME="dashcam-desk-v${RELEASE_VERSION}-${ASSET_LABEL}.dmg"
+          ZIP_NAME="dashcam-desk-v${RELEASE_VERSION}-${ASSET_LABEL}.zip"
           DMG_PATH="$ARTIFACTS_DIR/$DMG_NAME"
           ZIP_PATH="$ARTIFACTS_DIR/$ZIP_NAME"
 
@@ -546,7 +549,7 @@ jobs:
             $MakensisCmd = 'C:\Program Files (x86)\NSIS\makensis.exe'
           }
 
-          $SetupPath = Join-Path $ArtifactsDir "dashcam-desk-v${env:RELEASE_VERSION}-windows-amd64-setup.exe"
+          $SetupPath = Join-Path $ArtifactsDir "dashcam-desk-v${env:RELEASE_VERSION}-Windows-x64-Setup.exe"
           $IconPath = (Resolve-Path 'desktop\mygo\assets\app-icon.ico').Path
           & $MakensisCmd `
             "/DAPP_VERSION=${env:RELEASE_VERSION}" `
@@ -584,7 +587,7 @@ jobs:
 
           $PortableFlag = Join-Path $AppDir 'portable.flag'
           Set-Content -Path $PortableFlag -Value "1" -NoNewline -Encoding ASCII
-          $ZipPath = Join-Path $ArtifactsDir "dashcam-desk-v${env:RELEASE_VERSION}-windows-amd64-portable.zip"
+          $ZipPath = Join-Path $ArtifactsDir "dashcam-desk-v${env:RELEASE_VERSION}-Windows-x64-Portable.zip"
           Compress-Archive -Path $AppDir -DestinationPath $ZipPath -Force
           Remove-Item -Force $PortableFlag
 
@@ -637,31 +640,100 @@ jobs:
             -f target_commitish="$GITHUB_SHA" \
             --jq '.body' 2>/dev/null || echo "")
 
-          if [ -z "$GENERATED" ]; then
-            GENERATED="Release ${TAG} for Dashcam Desk."
-          fi
-
-          GENERATED="$GENERATED" NOTES_PATH="$NOTES_PATH" node -e '
+          GENERATED="$GENERATED" NOTES_PATH="$NOTES_PATH" GITHUB_REPOSITORY="${GITHUB_REPOSITORY}" node -e '
             const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+
+            const tag = process.env.TAG;
             const v = process.env.VERSION;
+            const repo = process.env.GITHUB_REPOSITORY;
+
+            function readCustomNotes() {
+              const filePath = `docs/releases/${tag}.md`;
+              if (fs.existsSync(filePath)) {
+                const text = fs.readFileSync(filePath, "utf8").trim();
+                if (text) return text;
+              }
+              try {
+                const tagMsg = execFileSync("git", ["tag", "-l", "--format=%(contents)", tag], { encoding: "utf8" }).trim();
+                if (tagMsg && !/^Release\s+v?[0-9][^\n]*$/u.test(tagMsg)) {
+                  return tagMsg;
+                }
+              } catch {}
+              return "";
+            }
+
+            function buildCommitNotes() {
+              let prevTag = "";
+              try {
+                const allTags = execFileSync("git", ["tag", "--sort=-v:refname", "--merged", tag], { encoding: "utf8" })
+                  .split(/\r?\n/u)
+                  .map(s => s.trim())
+                  .filter(s => s && s !== tag && /^v[0-9]/u.test(s));
+                prevTag = allTags[0] || "";
+              } catch {}
+
+              const range = prevTag ? `${prevTag}..${tag}` : `${tag}`;
+              let logRaw = "";
+              try {
+                logRaw = execFileSync("git", ["log", "--no-merges", "--format=%h%x1f%s", range], { encoding: "utf8" }).trim();
+              } catch {}
+
+              const groups = {
+                feat: [],
+                fix: [],
+                perf: [],
+                refactor: [],
+                other: [],
+              };
+
+              for (const line of logRaw.split(/\r?\n/u).filter(Boolean)) {
+                const [sha, subject] = line.split("\x1f");
+                if (!subject || /^chore\(release\):/u.test(subject)) continue;
+                const entry = `- ${subject} (\`${sha}\`)`;
+                if (/^feat(?:\([^)]+\))?:/u.test(subject)) groups.feat.push(entry);
+                else if (/^fix(?:\([^)]+\))?:/u.test(subject)) groups.fix.push(entry);
+                else if (/^perf(?:\([^)]+\))?:/u.test(subject)) groups.perf.push(entry);
+                else if (/^refactor(?:\([^)]+\))?:/u.test(subject)) groups.refactor.push(entry);
+                else groups.other.push(entry);
+              }
+
+              const sections = [];
+              if (groups.feat.length) sections.push("### ✨ 新功能 / Features\n\n" + groups.feat.join("\n"));
+              if (groups.fix.length) sections.push("### 🐛 问题修复 / Bug Fixes\n\n" + groups.fix.join("\n"));
+              if (groups.perf.length) sections.push("### ⚡ 性能优化 / Performance\n\n" + groups.perf.join("\n"));
+              if (groups.refactor.length) sections.push("### ♻️ 架构与优化 / Refactoring\n\n" + groups.refactor.join("\n"));
+              if (groups.other.length) sections.push("### 📦 其他变更 / Other Changes\n\n" + groups.other.join("\n"));
+              if (!sections.length) {
+                sections.push(`Release ${tag} for Dashcam Desk.`);
+              }
+              if (prevTag) {
+                sections.push(`**Full Changelog**: https://github.com/${repo}/compare/${prevTag}...${tag}`);
+              }
+              return sections.join("\n\n");
+            }
+
+            const generated = (process.env.GENERATED || "").trim();
+            const generatedHasBullets = /^[-*]\s+/mu.test(generated);
+            const changelogSection = readCustomNotes() || (generatedHasBullets ? generated : buildCommitNotes());
+
             const body = [
-              process.env.GENERATED.trim(),
+              changelogSection,
               "",
               "---",
               "",
-              "### Downloads",
+              "### 下载指引 / Downloads",
               "",
-              "#### macOS",
-              `- **Apple Silicon (M1-M4)**: \`dashcam-desk-v${v}-darwin-arm64.dmg\` / \`.zip\``,
-              `- **Intel Mac**: \`dashcam-desk-v${v}-darwin-amd64.dmg\` / \`.zip\``,
+              "| 平台 / Platform | 适用机型 / Device | 推荐下载文件 / File |",
+              "| --- | --- | --- |",
+              `| **macOS (Apple 芯片)** | M1 / M2 / M3 / M4 系列 Mac | \`dashcam-desk-v${v}-macOS-Apple-Silicon.dmg\`（或 \`.zip\`） |`,
+              `| **macOS (Intel 芯片)** | 老款 Intel 处理器 Mac | \`dashcam-desk-v${v}-macOS-Intel.dmg\`（或 \`.zip\`） |`,
+              `| **Windows (64 位安装版)** | Windows 10 / 11 (x64) | \`dashcam-desk-v${v}-Windows-x64-Setup.exe\` |`,
+              `| **Windows (64 位便携版)** | 解压即用，无需安装 | \`dashcam-desk-v${v}-Windows-x64-Portable.zip\` |`,
               "",
-              "#### Windows (x64)",
-              `- **Installer**: \`dashcam-desk-v${v}-windows-amd64-setup.exe\``,
-              `- **Portable Archive**: \`dashcam-desk-v${v}-windows-amd64-portable.zip\``,
+              "> **提示**：以上安装包均已内置 Node.js 与精简版 FFmpeg，开箱即用；列表中的 `*.tar.gz` 与 `update-*.json` 仅供客户端内置自动更新器使用，普通用户无需手动下载。",
               "",
-              "> Node.js and minimal FFmpeg runtimes are bundled inside each desktop build, and in-app updates check signed releases automatically.",
-              "",
-              "#### Verify Checksums",
+              "#### 校验文件完整性 / Verify Checksums",
               "",
               "```sh",
               "shasum -a 256 -c SHA256SUMS",
