@@ -1,7 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { Copy, FileText } from 'lucide-react';
+import { CheckCircle2, Copy, FileText } from 'lucide-react';
+import { usageIdentity } from '../lib/telemetry/client';
 import { ExportFolderButton } from './export-feedback';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from './ui/dialog';
@@ -35,17 +36,31 @@ export function OfflineReportButton({
   caseId,
   disabled,
   beforeOpen,
+  label = '线下举报材料',
+  variant = 'outline',
+  className,
+  canRecordReported = false,
+  onReported,
 }: {
   caseId: string;
   disabled?: boolean;
   beforeOpen?: () => Promise<boolean>;
+  label?: string;
+  variant?: React.ComponentProps<typeof Button>['variant'];
+  className?: string;
+  canRecordReported?: boolean;
+  onReported?: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button variant="outline" disabled={disabled} />}>
+      <DialogTrigger
+        render={
+          <Button variant={variant} className={className} disabled={disabled} />
+        }
+      >
         <FileText aria-hidden="true" />
-        线下举报材料
+        {label}
       </DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-y-auto overscroll-contain sm:max-w-lg">
         <DialogTitle>线下举报材料</DialogTitle>
@@ -54,6 +69,11 @@ export function OfflineReportButton({
             key={caseId}
             caseId={caseId}
             beforeOpen={beforeOpen}
+            canRecordReported={canRecordReported}
+            onReported={() => {
+              setOpen(false);
+              onReported?.();
+            }}
           />
         ) : null}
       </DialogContent>
@@ -64,9 +84,13 @@ export function OfflineReportButton({
 function OfflineReportLoader({
   caseId,
   beforeOpen,
+  canRecordReported,
+  onReported,
 }: {
   caseId: string;
   beforeOpen?: () => Promise<boolean>;
+  canRecordReported?: boolean;
+  onReported?: () => void;
 }) {
   const [materials, setMaterials] = React.useState<OfflineReportMaterials>();
   const [error, setError] = React.useState('');
@@ -102,13 +126,29 @@ function OfflineReportLoader({
     );
   if (!materials)
     return <output className="text-muted-foreground">正在读取材料…</output>;
-  return <OfflineReportPreview materials={materials} />;
+  return (
+    <OfflineReportPreview
+      caseId={caseId}
+      materials={materials}
+      beforeOpen={beforeOpen}
+      canRecordReported={canRecordReported}
+      onReported={onReported}
+    />
+  );
 }
 
 function OfflineReportPreview({
+  caseId,
   materials,
+  beforeOpen,
+  canRecordReported,
+  onReported,
 }: {
+  caseId: string;
   materials: OfflineReportMaterials;
+  beforeOpen?: () => Promise<boolean>;
+  canRecordReported?: boolean;
+  onReported?: () => void;
 }) {
   const initialRegion: OfflineReportRegionId =
     materials.savedChannel?.region ?? defaultOfflineReporterSettings.region;
@@ -126,6 +166,11 @@ function OfflineReportPreview({
     materials.savedChannel?.customChannel ?? '',
   );
   const [status, setStatus] = React.useState('');
+  const [confirmingReport, setConfirmingReport] = React.useState(false);
+  const [reportNote, setReportNote] = React.useState('');
+  const [reportBusy, setReportBusy] = React.useState(false);
+  const [reportError, setReportError] = React.useState('');
+  const reportLocked = React.useRef(false);
   const previewId = React.useId();
   const preview = React.useRef<HTMLTextAreaElement>(null);
   const timeout = React.useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -175,6 +220,49 @@ function OfflineReportPreview({
       field?.removeEventListener('command', onCommand);
     };
   }, [copy]);
+
+  const recordReported = React.useCallback(async () => {
+    if (reportLocked.current) return;
+    reportLocked.current = true;
+    setReportBusy(true);
+    setReportError('');
+    try {
+      if (beforeOpen && !(await beforeOpen())) {
+        setReportError('草稿尚未保存，请先重试保存。');
+        return;
+      }
+      const stateResponse = await fetch(
+        `/api/local/history/${encodeURIComponent(caseId)}/state`,
+      );
+      if (!stateResponse.ok) throw Error('无法读取案件状态');
+      const { revision } = (await stateResponse.json()) as { revision: number };
+      const response = await fetch(
+        `/api/local/history/${encodeURIComponent(caseId)}/command`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            usage: usageIdentity(caseId),
+            command: 'offline_reported',
+            revision,
+            requestId: crypto.randomUUID(),
+            note: reportNote,
+          }),
+        },
+      );
+      const result = (await response.json().catch(() => ({}))) as {
+        error?: { message?: string };
+      };
+      if (!response.ok) throw Error(result.error?.message ?? '记录失败');
+      void persist();
+      onReported?.();
+    } catch (failure) {
+      setReportError(failure instanceof Error ? failure.message : '记录失败');
+    } finally {
+      reportLocked.current = false;
+      setReportBusy(false);
+    }
+  }, [beforeOpen, caseId, onReported, persist, reportNote]);
 
   return (
     <>
@@ -279,6 +367,7 @@ function OfflineReportPreview({
         <Button
           type="button"
           variant="outline"
+          disabled={reportBusy}
           onClick={() => {
             void persist().then(() => {
               clearTimeout(timeout.current);
@@ -291,6 +380,7 @@ function OfflineReportPreview({
         </Button>
         <Button
           type="button"
+          disabled={reportBusy}
           {...{ command: '--copy', commandfor: previewId }}
           onClick={() => {
             if (!('commandForElement' in HTMLButtonElement.prototype))
@@ -300,8 +390,69 @@ function OfflineReportPreview({
           <Copy aria-hidden="true" />
           复制举报材料
         </Button>
+        {canRecordReported && !confirmingReport ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={reportBusy}
+            onClick={() => {
+              setReportError('');
+              setConfirmingReport(true);
+            }}
+          >
+            <CheckCircle2 aria-hidden="true" />
+            记录已线下反馈
+          </Button>
+        ) : null}
         <output className="text-xs text-muted-foreground">{status}</output>
       </div>
+      {canRecordReported && confirmingReport ? (
+        <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
+          <p className="text-xs text-muted-foreground">
+            记录联系交警的方式或沟通情况（选填），确认后将本案标记为「已线下反馈」。
+          </p>
+          <Textarea
+            aria-label="线下反馈备注"
+            placeholder={
+              resolvedChannel
+                ? `例如：已通过${resolvedChannel}提交（选填）`
+                : '联系方式 / 沟通情况（选填）'
+            }
+            value={reportNote}
+            onChange={(event) => setReportNote(event.target.value)}
+            maxLength={1000}
+            disabled={reportBusy}
+            rows={2}
+          />
+          {reportError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {reportError}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={reportBusy}
+              onClick={() => {
+                setConfirmingReport(false);
+                setReportError('');
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={reportBusy}
+              onClick={() => void recordReported()}
+            >
+              {reportBusy ? '记录中…' : reportError ? '重试记录' : '确认已线下反馈'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }

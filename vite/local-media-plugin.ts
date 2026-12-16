@@ -33,7 +33,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readViolationCatalog, parseViolationCatalog, serializeViolationCatalog, violationCatalogKey } from '../lib/review/violation-catalog.ts';
 import { LocalTokenMonitor } from '../lib/submission/local-token-monitor.ts';
 import {LocalSubmissionProfileStore} from '../lib/submission/profile-store.ts';
-import { contentFingerprint } from '../lib/history/lifecycle-server.ts';
+import { activeExport, contentFingerprint } from '../lib/history/lifecycle-server.ts';
 import { caseStates } from '../lib/history/lifecycle.ts';
 import { resolveExportDirectory, archiveSummary, deleteCaseArchive, cleanupArchivedExport, archiveCaseExport, getCaseArchive, openCaseArchive, caseArchiveStorageRoot, hasActiveArchiveOperations, CaseArchiveError } from '../lib/history/archive.ts';
 import { decodeBase64Image, persistSubmissionAttachment, openSubmissionAttachment, SubmissionAttachmentError } from '../lib/history/submissions';
@@ -1830,7 +1830,7 @@ export function installRoutes(
       sendJson(response,200,{cancelled:true}); return;
     }
     const stateMatch=/^\/api\/local\/history\/([^/]+)\/state$/.exec(url.pathname);
-    if(stateMatch && method==='GET') {const row=index.getHistoryCase(historyId(stateMatch[1],'case_id'));if(!row){errorResponse(response,new HttpError(404,'not_found','案件不存在'));return;}sendJson(response,200,{workflowState:row.workflowState,revision:index.workflowRevision(row.caseId),reviewRevision:row.review?.revision??0,platformReview:row.platformReview,offlineReferral:row.offlineReferral,history:index.platformHistory(row.caseId)});return;}
+    if(stateMatch && method==='GET') {const row=index.getHistoryCase(historyId(stateMatch[1],'case_id'));if(!row){errorResponse(response,new HttpError(404,'not_found','案件不存在'));return;}sendJson(response,200,{workflowState:row.workflowState,revision:index.workflowRevision(row.caseId),reviewRevision:row.review?.revision??0,hasCurrentExport:Boolean(activeExport(row.review?.draft ?? null, row.exports)),platformReview:row.platformReview,offlineReferral:row.offlineReferral,history:index.platformHistory(row.caseId)});return;}
     const additionalCaseMatch = /^\/api\/local\/history\/([^/]+)\/additional-case$/.exec(url.pathname);
     if (additionalCaseMatch && method === 'POST') {
       void (async () => {

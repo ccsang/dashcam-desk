@@ -458,6 +458,48 @@ try {
     assert.equal(meta.source.files.length, 2);
     assert.equal(statSync(join(exp.casePath, 'upload.mp4')).size > 0, true);
   }
+  const exportedState = await fetch(base + '/api/local/history/' + largeEvent.id + '/state').then((r) => r.json());
+  assert.equal(exportedState.workflowState, 'awaiting_submission');
+  assert.equal(exportedState.hasCurrentExport, true);
+  const transferOfflineRes = await json('/api/local/history/' + largeEvent.id + '/command', {
+    command: 'transfer_offline',
+    revision: exportedState.revision,
+    requestId: 'local-e2e-transfer-offline',
+    note: '已选择线下交警反馈',
+  });
+  assert.equal(transferOfflineRes.status, 200, await transferOfflineRes.clone().text());
+  const offlinePendingState = await fetch(base + '/api/local/history/' + largeEvent.id + '/state').then((r) => r.json());
+  assert.equal(offlinePendingState.workflowState, 'offline_pending');
+  assert.equal(offlinePendingState.hasCurrentExport, true, 'exported case switched to offline keeps current export active');
+  const offlineMaterialsRes = await fetch(base + '/api/local/history/' + largeEvent.id + '/offline-report', {
+    headers: { 'x-accidant-offline-report': '1' },
+  });
+  assert.equal(offlineMaterialsRes.status, 200);
+  const offlineMaterials = await offlineMaterialsRes.json();
+  assert.equal(offlineMaterials.needsReexport, undefined);
+  assert.equal(Boolean(offlineMaterials.exportFolder), true);
+  const editedOfflineRes = await json('/api/local/reviews/' + largeEvent.id, {
+    revision: offlinePendingState.reviewRevision,
+    draft: {
+      ...largeConfirmedDraft,
+      status: 'unreviewed',
+      fields: { ...largeConfirmedDraft.fields, road: '修改后的深南大道' },
+    },
+  }, 'PUT');
+  assert.equal(editedOfflineRes.status, 200, await editedOfflineRes.clone().text());
+  const staleOfflineState = await fetch(base + '/api/local/history/' + largeEvent.id + '/state').then((r) => r.json());
+  assert.equal(staleOfflineState.workflowState, 'offline_pending');
+  assert.equal(staleOfflineState.hasCurrentExport, false, 'editing draft after export invalidates current export flag');
+  const markReportedRes = await json('/api/local/history/' + largeEvent.id + '/command', {
+    command: 'offline_reported',
+    revision: staleOfflineState.revision,
+    requestId: 'local-e2e-mark-offline-reported',
+    note: '已通过12345提交',
+  });
+  assert.equal(markReportedRes.status, 200, await markReportedRes.clone().text());
+  const reportedState = await fetch(base + '/api/local/history/' + largeEvent.id + '/state').then((r) => r.json());
+  assert.equal(reportedState.workflowState, 'offline_reported');
+  assert.equal(reportedState.offlineReferral?.note, '已通过12345提交');
   const cacheDir = join(temporary, 'media-cache');
   const cacheEntries = readdirSync(cacheDir);
   const matchingShaCache = cacheEntries.filter((name) => {

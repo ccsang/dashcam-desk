@@ -41,7 +41,12 @@ export function CaseLifecycle({
   hideState?: boolean;
   refresh?: number;
   onChanged?: () => void;
-  onState?: (state: CaseState, revision: number, reviewRevision: number) => void;
+  onState?: (
+    state: CaseState,
+    revision: number,
+    reviewRevision: number,
+    hasCurrentExport?: boolean,
+  ) => void;
   beforeCommand?: () => Promise<boolean>;
   onRestored?: () => Promise<void>;
   onReselect?: (detail: CaseHistoryDetail) => void;
@@ -78,11 +83,17 @@ export function CaseLifecycle({
           workflowState: CaseState;
           revision: number;
           reviewRevision: number;
+          hasCurrentExport?: boolean;
         };
         if (!controller.signal.aborted) {
           setError('');
           setRow(value);
-          onState?.(value.workflowState, value.revision, value.reviewRevision);
+          onState?.(
+            value.workflowState,
+            value.revision,
+            value.reviewRevision,
+            value.hasCurrentExport,
+          );
         }
       })
       .catch((e) => {
@@ -169,12 +180,33 @@ export function CaseLifecycle({
           恢复案件
         </Button>
       ) : null}
-      {row && offlineStates.includes(row.workflowState) ? (
-        <OfflineReportButton caseId={eventId} beforeOpen={beforeCommand} disabled={busy} />
+      {!compact && row && offlineStates.includes(row.workflowState) ? (
+        <OfflineReportButton
+          caseId={eventId}
+          beforeOpen={beforeCommand}
+          disabled={busy}
+          canRecordReported={row.workflowState === 'offline_pending'}
+          onReported={() => {
+            setReload((n) => n + 1);
+            onChanged?.();
+          }}
+        />
       ) : null}
       <Actions className="space-y-2">
       {compact ? <summary className="cursor-pointer py-0.5 text-xs text-muted-foreground">其他处理</summary> : null}
       <div className={compact ? 'mt-2.5 flex flex-wrap items-center gap-2.5 pt-0.5' : 'space-y-2'}>
+      {compact && row && offlineStates.includes(row.workflowState) ? (
+        <OfflineReportButton
+          caseId={eventId}
+          beforeOpen={beforeCommand}
+          disabled={busy}
+          canRecordReported={row.workflowState === 'offline_pending'}
+          onReported={() => {
+            setReload((n) => n + 1);
+            onChanged?.();
+          }}
+        />
+      ) : null}
       {row ? (
         <AutomaticCaseActions
           caseId={eventId}

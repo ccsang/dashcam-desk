@@ -28,7 +28,11 @@ import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
 import type { AppUpdateState } from '../types/evidence-desktop';
 import { AppUpdateCard } from './app-update-card';
 import { CaseSummary } from './case-summary';
-import { OfflineReporterSettingsCard } from './offline-report';
+import {
+  OfflineReportButton,
+  OfflineReporterSettingsCard,
+} from './offline-report';
+import { resolveOfflineFooterAction } from '../lib/review/offline-action';
 import { CaseLibrary, HistoricalExportSummary } from './case-library';
 import { LIBRARY_QUERY_KEY, parseLibraryQuery } from '../lib/ui/library-query';
 import { ReviewRecoveryPanel } from './review-recovery';
@@ -703,6 +707,7 @@ function DashboardContent() {
   } | null>(null);
   const [importMessage, setImportMessage] = React.useState('');
   const [caseState, setCaseState] = React.useState<CaseState>('unreviewed');
+  const [hasCurrentExport, setHasCurrentExport] = React.useState<boolean | null>(null);
   const [workspaceTab, setWorkspaceTabValue] = React.useState('review');
   const workspaceTabRef = React.useRef(workspaceTab);
   const setWorkspaceTab = React.useCallback((tab: string) => {
@@ -733,10 +738,11 @@ function DashboardContent() {
   const [queueIds, setQueueIds] = React.useState<string[]>([]);
   const neighbor = useReviewNeighbor(selectedEvent?.id, queueIds, queueMode, features.navigation);
   const nextPending = neighbor.event as ScanEvent | undefined;
-  const onCaseState = React.useCallback((state: CaseState, revision: number, reviewRevision: number) => {
+  const onCaseState = React.useCallback((state: CaseState, revision: number, reviewRevision: number, currentExport?: boolean) => {
     const id = selectedEvent?.id ?? '';
     workflowVersion.current = {id, revision, reviewRevision};
     setCaseState(state);
+    if (typeof currentExport === 'boolean') setHasCurrentExport(currentExport);
     setStateOwner(id);
   }, [selectedEvent?.id]);
   const [saveLabel, setSaveLabel] = React.useState('');
@@ -1283,8 +1289,8 @@ function DashboardContent() {
           note:channel === 'offline' ? '已选择线下交警反馈' : undefined})});
       const result = await response.json();
       if (!response.ok) throw Error(getApiError(result, '无法切换目标平台。'));
-      const updated = await fetch(`/api/local/history/${encodeURIComponent(eventId)}/state`).then(r => r.json()) as {workflowState: CaseState; revision: number; reviewRevision: number};
-      onCaseState(updated.workflowState, updated.revision, updated.reviewRevision);
+      const updated = await fetch(`/api/local/history/${encodeURIComponent(eventId)}/state`).then(r => r.json()) as {workflowState: CaseState; revision: number; reviewRevision: number; hasCurrentExport?: boolean};
+      onCaseState(updated.workflowState, updated.revision, updated.reviewRevision, updated.hasCurrentExport);
       setHistoryRefresh(n => n + 1);
     } catch (error) {setWorkflowMessage(getErrorMessage(error, '无法切换目标平台。'));}
     finally {switchingRef.current = false; setSwitchingReview(false);}
@@ -1918,6 +1924,7 @@ function DashboardContent() {
     setReviewGroup('evidence');
     reviewSidebarRef.current?.scrollTo({top: 0});
     setCaseState('unreviewed');
+    setHasCurrentExport(null);
     setSelectedExportId('');
     setExportPreviewFallback(null);
     invalidateActiveAnalysis();
@@ -2104,6 +2111,7 @@ function DashboardContent() {
           return;
         }
         setSelectedExportId(job.exportId!);
+        setHasCurrentExport(true);
         setWorkspaceTab('export');
         videoRef.current?.pause();
         void window.evidenceDesktop?.notifyExport({success:true,label:job.label || '当前案件'}).catch(()=>{});
@@ -2723,6 +2731,7 @@ function DashboardContent() {
       if (isCurrent()) {
         setExportResult(payload as CaseExportResult);
         setSelectedExportId(payload.caseId as string);
+        setHasCurrentExport(true);
         setExportPreviewFallback({caseId:payload.caseId as string,casePath:payload.casePath as string,revision:saveQueueRef.current?.revision ?? 0,exportedAt:new Date().toISOString()});
         videoRef.current?.pause();
         void window.evidenceDesktop?.notifyExport({success:true,label:caseFields.plate || '当前案件'}).catch(()=>{});
@@ -4670,29 +4679,98 @@ function DashboardContent() {
                     }
                     return null;
                   })()}
-                  {['unreviewed', 'awaiting_export',...offlineStates].includes(caseState) ? (
-                    <Button
-                      disabled={
-                        isExporting ||
-                        settingsBusy ||
-                        platformUnavailable ||
-                        switchingReview ||
-                        (!readiness.length && (!framesReady || isAnalyzing)) ||
-                        !selectedEvent
+                  {(() => {
+                    const isOffline = offlineStates.includes(caseState);
+                    if (isOffline && selectedEvent) {
+                      const savePending =
+                        Boolean(saveQueueRef.current?.isPending) ||
+                        saveLabel === '正在保存' ||
+                        (stateOwner === selectedEvent.id &&
+                          workflowVersion.current?.id === selectedEvent.id &&
+                          saveQueueRef.current !== null &&
+                          workflowVersion.current.reviewRevision !==
+                            saveQueueRef.current.revision);
+                      const offlineAction = resolveOfflineFooterAction({
+                        caseState,
+                        hasExport: Boolean(selectedExport),
+                        hasCurrentExport:
+                          stateOwner === selectedEvent.id
+                            ? hasCurrentExport
+                            : null,
+                        reviewStatus,
+                        savePending,
+                        readinessCount: readiness.length,
+                        isExporting,
+                      });
+                      if (offlineAction.kind === 'open_offline_report') {
+                        return (
+                          <OfflineReportButton
+                            key={`footer-offline:${selectedEvent.id}`}
+                            caseId={selectedEvent.id}
+                            label={offlineAction.label}
+                            variant={offlineAction.variant}
+                            className={
+                              offlineAction.variant === 'default'
+                                ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                                : undefined
+                            }
+                            disabled={isExporting || switchingReview}
+                            beforeOpen={async () => {
+                              if (draftRef.current)
+                                saveQueueRef.current?.enqueue(draftRef.current);
+                              return (await saveQueueRef.current?.flush()) ?? false;
+                            }}
+                            canRecordReported={caseState === 'offline_pending'}
+                            onReported={() => setHistoryRefresh((n) => n + 1)}
+                          />
+                        );
                       }
-                      onClick={() => void exportSelectedCase()}
-                      className="bg-primary text-primary-foreground hover:bg-primary/90"
-                    >
-                      {isExporting
-                        ? mygo ? '生成中…' : `${exportStageText} · ${exportElapsed} 秒`
-                        : readiness.length
-                          ? `补齐 ${readiness.length} 项信息`
-                          : offlineStates.includes(caseState) && selectedExport ? '重新导出'
-                          : workspaceTab === 'review'
-                            ? offlineStates.includes(caseState) ? '导出线下材料' : '确认资料并生成成品'
-                            : offlineStates.includes(caseState) ? '导出线下材料' : '生成证据包'}
-                    </Button>
-                  ) : null}
+                      return (
+                        <Button
+                          disabled={
+                            isExporting ||
+                            settingsBusy ||
+                            platformUnavailable ||
+                            switchingReview ||
+                            (!readiness.length && (!framesReady || isAnalyzing))
+                          }
+                          onClick={() => void exportSelectedCase()}
+                          className="bg-primary text-primary-foreground hover:bg-primary/90"
+                        >
+                          {offlineAction.kind === 'exporting'
+                            ? mygo
+                              ? '生成中…'
+                              : `${exportStageText} · ${exportElapsed} 秒`
+                            : offlineAction.label}
+                        </Button>
+                      );
+                    }
+                    if (!['unreviewed', 'awaiting_export'].includes(caseState)) {
+                      return null;
+                    }
+                    return (
+                      <Button
+                        disabled={
+                          isExporting ||
+                          settingsBusy ||
+                          platformUnavailable ||
+                          switchingReview ||
+                          (!readiness.length && (!framesReady || isAnalyzing)) ||
+                          !selectedEvent
+                        }
+                        onClick={() => void exportSelectedCase()}
+                        className="bg-primary text-primary-foreground hover:bg-primary/90"
+                      >
+                        {isExporting
+                          ? mygo ? '生成中…' : `${exportStageText} · ${exportElapsed} 秒`
+                          : readiness.length
+                            ? `补齐 ${readiness.length} 项信息`
+                            : workspaceTab === 'review'
+                              ? '确认资料并生成成品'
+                              : '生成证据包'}
+                      </Button>
+                    );
+                  })()}
                 </div>
               </footer>
             </>
