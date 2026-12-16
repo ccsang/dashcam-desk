@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { test } from 'node:test';
 import yazl from 'yazl';
 import { exportCase } from '../lib/export/case-exporter.ts';
-import { PluginCatalogService } from '../lib/plugins/catalog.ts';
+import { PluginCatalogService, resolveLicenseApplyUrl } from '../lib/plugins/catalog.ts';
 import { emptyConfig, type DesktopPluginManifest } from '../lib/plugins/contracts.ts';
 import { currentBinaryPlatformKey } from '../lib/plugins/manifest.ts';
 import { packageHash } from '../lib/plugins/package-files.ts';
@@ -468,4 +468,29 @@ void test('licensed online market enforces official signing boundary, device act
     server.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+void test('resolveLicenseApplyUrl supports third-party publisher portals, legacy API fallback, and rejects unsafe schemes', () => {
+  // Legacy catalog pointing licenseUrl at POST API path maps to web /apply?plugin=...
+  assert.equal(
+    resolveLicenseApplyUrl('xxstudio.sz-suishoupai', 'https://plugins.xxstudio.xyz/v1/applications', 'https://plugins.xxstudio.xyz/catalog.json'),
+    'https://plugins.xxstudio.xyz/apply?plugin=xxstudio.sz-suishoupai',
+  );
+
+  // Third-party publisher's own license / checkout page is preserved verbatim
+  assert.equal(
+    resolveLicenseApplyUrl('acme.custom-adapter', 'https://acme.example.com/license-portal?sku=pro', 'https://cdn.acme.example.com/catalog.json'),
+    'https://acme.example.com/license-portal?sku=pro',
+  );
+
+  // Missing licenseUrl falls back to the plugin's own catalog source origin (never hardcodes official domain)
+  assert.equal(
+    resolveLicenseApplyUrl('acme.custom-adapter', undefined, 'https://market.acme.example.com/catalog.json'),
+    'https://market.acme.example.com/apply?plugin=acme.custom-adapter',
+  );
+
+  // Unsafe schemes or credentials are rejected and do not bypass to arbitrary URLs
+  assert.equal(resolveLicenseApplyUrl('acme.bad', 'javascript:alert(1)', undefined), undefined);
+  assert.equal(resolveLicenseApplyUrl('acme.bad', 'http://acme.example.com/apply', undefined), undefined);
+  assert.equal(resolveLicenseApplyUrl('acme.bad', 'https://user:pass@acme.example.com/apply', undefined), undefined);
 });

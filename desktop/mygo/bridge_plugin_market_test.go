@@ -68,3 +68,31 @@ func TestReencodePluginMarketBodyStrict(t *testing.T) {
 		t.Fatalf("unexpected reencode result: err=%v path=%q hash=%q body=%s", err, path, hash, encoded)
 	}
 }
+
+func TestValidateExternalHTTPSURL(t *testing.T) {
+	valid := []string{
+		"https://plugins.xxstudio.xyz/apply?plugin=xxstudio.sz-suishoupai",
+		"https://vendor.example.com/license/buy?sku=pro#step1",
+	}
+	for _, raw := range valid {
+		clean, err := validateExternalHTTPSURL(raw)
+		if err != nil || clean != raw {
+			t.Fatalf("expected valid https url %q, got clean=%q err=%v", raw, clean, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"http://plugins.xxstudio.xyz/apply",
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+		"https://user:pass@plugins.xxstudio.xyz/apply",
+		"https://plugins.xxstudio.xyz/apply\r\nX-Injected: 1",
+		"https:///missing-host",
+	}
+	for _, raw := range invalid {
+		if _, err := validateExternalHTTPSURL(raw); err == nil {
+			t.Fatalf("expected invalid external url %q to be rejected", raw)
+		}
+	}
+}

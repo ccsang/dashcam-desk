@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowDown, ArrowUp, ChevronRight, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, Copy, ExternalLink, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
@@ -13,6 +13,7 @@ import { formatVideoLimitMb } from '@/lib/export/upload-budget';
 import type { SignalChainNodeState } from '@/lib/plugins/signal-chain';
 import type { DesktopExtensionPoint, PluginConfig, PluginHealth, PluginListItem, PluginPackagePreview } from '@/lib/plugins/contracts';
 import type { CatalogPackageItem, CatalogQueryResult } from '@/lib/plugins/catalog';
+import { resolveLicenseApplyUrl } from '@/lib/plugins/license-url';
 import type { PluginSourceRecord } from '@/lib/plugins/store';
 
 const categories = [
@@ -37,8 +38,25 @@ type LicensePrompt = {
   pluginId: string;
   pluginName: string;
   sourceId: string;
-  mode: 'activate' | 'apply';
+  sourceName?: string;
+  applyUrl?: string;
 };
+
+async function openExternalHttpsUrl(url: string): Promise<void> {
+  if (window.evidenceDesktop?.openExternalUrl) {
+    await window.evidenceDesktop.openExternalUrl(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+function externalHostLabel(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 
 async function pluginRequest<T>(path = '', method = 'GET', body?: unknown): Promise<T> {
   const bridge = window.evidenceDesktop?.pluginMarketRequest;
@@ -175,8 +193,6 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
   const [newSourceId, setNewSourceId] = React.useState('');
   const [licensePrompt, setLicensePrompt] = React.useState<LicensePrompt>();
   const [licenseCode, setLicenseCode] = React.useState('');
-  const [applyContact, setApplyContact] = React.useState('');
-  const [applyPurpose, setApplyPurpose] = React.useState('');
   const [licenseMessage, setLicenseMessage] = React.useState('');
   React.useEffect(() => {
     return () => {
@@ -470,77 +486,71 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
       <Button type="button" size="sm" variant="outline" onClick={() => void choose('directory')}>选择目录</Button></div>}
     <Dialog open={Boolean(licensePrompt)} onOpenChange={open => { if (!open && !busy) { setLicensePrompt(undefined); setLicenseMessage(''); } }}>
       <DialogContent className="sm:max-w-md">
-        <DialogTitle>{licensePrompt?.mode === 'apply' ? '申请插件授权' : '激活受控插件'}</DialogTitle>
+        <DialogTitle>激活受控插件</DialogTitle>
         {licensePrompt ? (
           <div className="space-y-3">
-            <DialogDescription>{licensePrompt.pluginName}（{licensePrompt.pluginId}）</DialogDescription>
-            {licensePrompt.mode === 'activate' ? (
-              <form className="space-y-3" onSubmit={async event => {
-                event.preventDefault();
-                setLicenseMessage('');
-                const ok = await mutate('/catalog/license/activate', 'POST', {
-                  sourceId: licensePrompt.sourceId,
-                  pluginId: licensePrompt.pluginId,
-                  code: licenseCode.trim(),
-                });
-                if (ok) {
-                  setLicenseCode('');
-                  setLicensePrompt(undefined);
-                }
-              }}>
-                <Input aria-label="激活码" placeholder="输入激活码（如 MYGO-XXXX-XXXX-XXXX）" value={licenseCode}
-                  onChange={e => setLicenseCode(e.target.value)} required autoFocus />
-                {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-                <div className="flex items-center justify-between gap-2">
-                  <Button type="button" size="sm" variant="ghost" disabled={busy}
-                    onClick={() => { setError(''); setLicenseMessage(''); setLicensePrompt({ ...licensePrompt, mode: 'apply' }); }}>
-                    无激活码？申请授权
-                  </Button>
-                  <div className="flex gap-2">
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setLicensePrompt(undefined)}>取消</Button>
-                    <Button type="submit" size="sm" disabled={busy || !licenseCode.trim()}>{busy ? '正在激活…' : '激活'}</Button>
+            <DialogDescription>
+              {licensePrompt.pluginName}（{licensePrompt.pluginId}）
+              {licensePrompt.sourceName ? ` · ${licensePrompt.sourceName}` : ''}
+            </DialogDescription>
+            <form className="space-y-3" onSubmit={async event => {
+              event.preventDefault();
+              setLicenseMessage('');
+              const ok = await mutate('/catalog/license/activate', 'POST', {
+                sourceId: licensePrompt.sourceId,
+                pluginId: licensePrompt.pluginId,
+                code: licenseCode.trim(),
+              });
+              if (ok) {
+                setLicenseCode('');
+                setLicensePrompt(undefined);
+              }
+            }}>
+              <Input aria-label="激活码" placeholder="输入激活码（如 MYGO-XXXX-XXXX-XXXX）" value={licenseCode}
+                onChange={e => setLicenseCode(e.target.value)} required />
+              {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+              {licenseMessage ? <output className="block text-xs text-muted-foreground">{licenseMessage}</output> : null}
+              <div className="rounded-md border bg-muted/20 p-3 space-y-2 text-xs">
+                <div className="font-medium text-foreground">还没有激活码？</div>
+                {licensePrompt.applyUrl ? <>
+                  <p className="text-muted-foreground">
+                    该插件的授权流程由发布者自行提供（目标站点：<span className="font-mono text-foreground">{externalHostLabel(licensePrompt.applyUrl)}</span>）。请在浏览器完成申请并拿到激活码后回到此处激活。
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled={busy}
+                      onClick={() => {
+                        setError('');
+                        void openExternalHttpsUrl(licensePrompt.applyUrl!).then(
+                          () => setLicenseMessage(`已在系统浏览器打开 ${externalHostLabel(licensePrompt.applyUrl!)}`),
+                          e => setError(e instanceof Error ? e.message : '无法打开外部授权申请页。'),
+                        );
+                      }}>
+                      <ExternalLink className="size-3.5" />
+                      打开授权申请页
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" disabled={busy}
+                      onClick={() => {
+                        setError('');
+                        void navigator.clipboard?.writeText(licensePrompt.applyUrl!).then(
+                          () => setLicenseMessage('已复制申请链接，可粘贴到浏览器或手机打开。'),
+                          () => setError('复制链接失败，请手动打开。'),
+                        );
+                      }}>
+                      <Copy className="size-3.5" />
+                      复制链接
+                    </Button>
                   </div>
-                </div>
-              </form>
-            ) : (
-              <form className="space-y-3" onSubmit={async event => {
-                event.preventDefault();
-                setBusy(true);
-                setError('');
-                setLicenseMessage('');
-                try {
-                  const res = await pluginRequest<{ id: string }>('/catalog/apply', 'POST', {
-                    sourceId: licensePrompt.sourceId,
-                    pluginId: licensePrompt.pluginId,
-                    contact: applyContact.trim(),
-                    purpose: applyPurpose.trim(),
-                  });
-                  setLicenseMessage(`已提交申请（单号 ${res.id.slice(0, 8)}），审核通过后将发送激活码。`);
-                  setApplyPurpose('');
-                } catch (e) {
-                  setError(e instanceof Error ? e.message : '提交申请失败。');
-                } finally {
-                  setBusy(false);
-                }
-              }}>
-                <Input aria-label="联系方式" placeholder="联系方式（邮箱 / 微信 / 手机号）" value={applyContact}
-                  onChange={e => setApplyContact(e.target.value)} required />
-                <Input aria-label="使用说明" placeholder="使用场景说明" value={applyPurpose}
-                  onChange={e => setApplyPurpose(e.target.value)} required />
-                {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-                {licenseMessage ? <output className="block text-sm text-muted-foreground">{licenseMessage}</output> : null}
-                <div className="flex items-center justify-between gap-2">
-                  <Button type="button" size="sm" variant="ghost" disabled={busy}
-                    onClick={() => { setError(''); setLicenseMessage(''); setLicensePrompt({ ...licensePrompt, mode: 'activate' }); }}>
-                    已有激活码
-                  </Button>
-                  <div className="flex gap-2">
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setLicensePrompt(undefined)}>关闭</Button>
-                    <Button type="submit" size="sm" disabled={busy || !applyContact.trim() || !applyPurpose.trim()}>提交申请</Button>
-                  </div>
-                </div>
-              </form>
-            )}
+                </> : (
+                  <p className="text-muted-foreground">
+                    该插件未声明在线授权申请页，请联系插件发布者获取激活码后再输入激活。
+                  </p>
+                )}
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setLicensePrompt(undefined); setLicenseMessage(''); }}>取消</Button>
+                <Button type="submit" size="sm" disabled={busy || !licenseCode.trim()}>{busy ? '正在激活…' : '激活'}</Button>
+              </div>
+            </form>
           </div>
         ) : null}
       </DialogContent>
@@ -671,7 +681,23 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
                       核验授权
                     </Button>
                     <Button type="button" size="sm" variant="outline" disabled={busy}
-                      onClick={() => setLicensePrompt({ pluginId: entry.id, pluginName: entry.name, sourceId: entry.license?.sourceId ?? 'official', mode: 'activate' })}>
+                      onClick={() => {
+                        const sourceId = entry.license?.sourceId ?? 'official';
+                        const matchedPkg = catalog?.packages.find(p => p.id === entry.id && p.sourceId === sourceId)
+                          ?? catalog?.packages.find(p => p.id === entry.id);
+                        const matchedSource = catalog?.sources.find(s => s.id === (matchedPkg?.sourceId ?? sourceId));
+                        const applyUrl = matchedPkg?.licenseApplyUrl
+                          ?? resolveLicenseApplyUrl(entry.id, entry.manifest.licenseUrl, matchedSource?.url);
+                        setError('');
+                        setLicenseMessage('');
+                        setLicensePrompt({
+                          pluginId: entry.id,
+                          pluginName: entry.name,
+                          sourceId: matchedPkg?.sourceId ?? sourceId,
+                          sourceName: matchedPkg?.sourceName ?? matchedSource?.name,
+                          applyUrl,
+                        });
+                      }}>
                       输入激活码
                     </Button>
                     {entry.license?.activated ? <Button type="button" size="sm" variant="ghost" disabled={busy}
@@ -720,13 +746,30 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
             <div className="flex shrink-0 items-center gap-1.5">
               {licensed && activated && !pkg.installedVersion ? (
                 <Button type="button" size="sm" variant="ghost" disabled={busy}
-                  onClick={() => setLicensePrompt({ pluginId: pkg.id, pluginName: pkg.name, sourceId: pkg.sourceId, mode: 'activate' })}>更换码</Button>
+                  onClick={() => {
+                    setError('');
+                    setLicenseMessage('');
+                    setLicensePrompt({
+                      pluginId: pkg.id,
+                      pluginName: pkg.name,
+                      sourceId: pkg.sourceId,
+                      sourceName: pkg.sourceName,
+                      applyUrl: pkg.licenseApplyUrl,
+                    });
+                  }}>更换码</Button>
               ) : null}
               <Button type="button" size="sm" variant={pkg.hasUpdate ? 'default' : 'outline'} disabled={busy || blocked}
                 onClick={() => {
                   if (needsLicense) {
                     setError('');
-                    setLicensePrompt({ pluginId: pkg.id, pluginName: pkg.name, sourceId: pkg.sourceId, mode: 'activate' });
+                    setLicenseMessage('');
+                    setLicensePrompt({
+                      pluginId: pkg.id,
+                      pluginName: pkg.name,
+                      sourceId: pkg.sourceId,
+                      sourceName: pkg.sourceName,
+                      applyUrl: pkg.licenseApplyUrl,
+                    });
                   } else {
                     void previewRemotePackage(pkg);
                   }

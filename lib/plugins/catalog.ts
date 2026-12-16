@@ -14,6 +14,8 @@ import { canonicalCatalogPayload, canonicalPackagePayload, DEFAULT_TRUSTED_PUBLI
 import type { PluginSourceRecord } from './store.ts';
 import { writePrivateJson } from '../storage/secure-file.ts';
 import { isDesktopTest } from '../runtime/desktop-test.ts';
+import { resolveLicenseApplyUrl } from './license-url.ts';
+export { resolveLicenseApplyUrl } from './license-url.ts';
 
 const MAX_CATALOG_BYTES = 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 24 * 1024 * 1024 + 256 * 1024;
@@ -51,6 +53,7 @@ export interface CatalogPackageItem {
   latestVersion: string;
   access?: PluginAccessKind;
   licenseUrl?: string;
+  licenseApplyUrl?: string;
   licenseStatus?: PluginLicenseSummary;
   installedVersion?: string;
   installedHash?: string;
@@ -563,11 +566,15 @@ export class PluginCatalogService {
         }
         const access = latestEntry?.access ?? (pkg as {access?: PluginAccessKind}).access ?? 'public';
         const licenseUrl = latestEntry?.licenseUrl ?? (pkg as {licenseUrl?: string}).licenseUrl;
+        const licenseApplyUrl = access === 'licensed'
+          ? resolveLicenseApplyUrl(pkg.id, licenseUrl, source.url)
+          : undefined;
         const licenseStatus = access === 'licensed' ? (this.registry.licenseMeta(pkg.id) ?? { activated: false }) : undefined;
         packages.push({
           ...pkg,
           access,
           ...(licenseUrl ? {licenseUrl} : {}),
+          ...(licenseApplyUrl ? {licenseApplyUrl} : {}),
           ...(licenseStatus ? {licenseStatus} : {}),
           installedVersion: current?.version,
           installedHash: current?.contentHash,

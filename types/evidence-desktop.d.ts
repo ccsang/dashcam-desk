@@ -40,6 +40,7 @@ export interface EvidenceDesktopApi {
   readonly appUpdater?: AppUpdaterBridge;
   pluginMarketRequest?: (path: string, method: string, body?: unknown) => Promise<unknown>;
   choosePluginPackage?: (kind: 'zip' | 'directory') => Promise<string | null>;
+  openExternalUrl?: (url: string) => Promise<void>;
   readonly nativeReviewPlayer?: NativeReviewBridge;
   getAmapSettings?: () => Promise<{ configured: boolean }>;
   saveAmapSettings?: (key: string) => Promise<{ configured: boolean }>;

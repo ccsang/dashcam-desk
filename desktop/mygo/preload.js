@@ -25,6 +25,7 @@
     canOpenPrivacySettings: channel === 'production' && platform === 'darwin',
     choosePluginPackage: kind => call('ChoosePluginPackage', kind),
     pluginMarketRequest: (path, method, body) => call('PluginMarketRequest', path, method, body ?? null),
+    openExternalUrl: url => call('OpenExternalUrl', String(url ?? '')),
     ...(nativePlayer ? {
       nativeReviewPlayer: Object.freeze({
         open: request => call('OpenNativeReviewPlayer', request),

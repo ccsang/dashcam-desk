@@ -613,6 +613,34 @@ func (d *Desktop) PluginMarketRequest(ctx context.Context, path, method string, 
 	return data, nil
 }
 
+func validateExternalHTTPSURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 2048 {
+		return "", errors.New("外部链接无效或超出长度限制。")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("外部链接包含非法控制字符。")
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("仅允许通过浏览器打开标准 HTTPS 链接。")
+	}
+	return parsed.String(), nil
+}
+
+func (d *Desktop) OpenExternalUrl(ctx context.Context, rawURL string) error {
+	if _, err := d.caller(ctx); err != nil {
+		return err
+	}
+	cleanURL, err := validateExternalHTTPSURL(rawURL)
+	if err != nil {
+		return err
+	}
+	return mygo.Shell.OpenExternal(cleanURL)
+}
+
 func (d *Desktop) OpenPrivacySettings(ctx context.Context) error {
 	if _, err := d.caller(ctx); err != nil {
 		return err
