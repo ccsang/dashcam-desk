@@ -65,6 +65,24 @@ func (d *Desktop) CheckForAppUpdates(ctx context.Context) (AppUpdateState, error
 	return state, nil
 }
 
+func (d *Desktop) CheckAppUpdatesIfDue(ctx context.Context) (AppUpdateState, error) {
+	if _, err := d.caller(ctx); err != nil {
+		return AppUpdateState{}, err
+	}
+	if d.updater == nil {
+		return AppUpdateState{CurrentVersion: currentAppVersionString(), Status: "idle", UnavailableReason: "unsupported"}, nil
+	}
+	baseCtx := d.lifetime
+	if baseCtx == nil {
+		baseCtx = ctx
+	}
+	state, err := d.updater.CheckIfDue(baseCtx)
+	if err != nil {
+		return state, nil
+	}
+	return state, nil
+}
+
 func (d *Desktop) DownloadAppUpdate(ctx context.Context) (AppUpdateState, error) {
 	if _, err := d.caller(ctx); err != nil {
 		return AppUpdateState{}, err

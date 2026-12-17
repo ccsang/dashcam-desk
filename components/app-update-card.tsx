@@ -162,15 +162,33 @@ export function AppUpdateCard({
             </pre>
           ) : null}
 
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={state.automaticChecks}
-              onChange={(event) => onToggleAutoCheck(event.target.checked)}
-              className="size-3.5 accent-primary"
-            />
-            <span>{en ? 'Check for updates automatically' : '自动检查更新'}</span>
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={state.automaticChecks}
+                onChange={(event) => onToggleAutoCheck(event.target.checked)}
+                className="size-3.5 accent-primary"
+              />
+              <span>
+                {en
+                  ? 'Automatically check and download updates'
+                  : '自动检查并在后台下载更新（重启后生效）'}
+              </span>
+            </label>
+            {state.lastCheckedAt ? (
+              <span className="tabular-nums">
+                {en ? 'Last checked: ' : '上次检查：'}
+                {new Date(state.lastCheckedAt).toLocaleString(en ? 'en-US' : 'zh-CN', {
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false,
+                })}
+              </span>
+            ) : null}
+          </div>
         </>
       )}
     </section>

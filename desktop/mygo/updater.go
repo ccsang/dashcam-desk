@@ -41,13 +41,15 @@ var (
 )
 
 const (
-	updaterPrefsFile     = "updater-prefs.json"
-	updaterFilesListName = ".mygo-files"
-	maxManifestBytes     = 1 << 20
-	maxArchiveBytes      = 1 << 30
-	maxUnpackedBytes     = int64(4) << 30
-	initialCheckDelay    = 12 * time.Second
-	defaultCheckInterval = 24 * time.Hour
+	updaterPrefsFile         = "updater-prefs.json"
+	updaterFilesListName     = ".mygo-files"
+	maxManifestBytes         = 1 << 20
+	maxArchiveBytes          = 1 << 30
+	maxUnpackedBytes         = int64(4) << 30
+	initialCheckDelay        = 12 * time.Second
+	defaultCheckInterval     = 2 * time.Hour
+	failedCheckRetryInterval = 15 * time.Minute
+	schedulePollInterval     = 5 * time.Minute
 )
 
 type AppUpdateState struct {
@@ -98,18 +100,25 @@ type appUpdaterManager struct {
 	stagedWork     string
 	stagedApp      string
 	stagedVersion  string
-	checking       bool
-	downloadCancel context.CancelFunc
-	timer          *time.Timer
-	lifetime       context.Context
-	relaunching    bool
-	onReadyQuit    func()
-	emitQueue      []AppUpdateState
-	emitRunning    bool
-	checkFn        func(context.Context) (*pendingUpdateHandle, error)
-	installFn      func(context.Context, *pendingUpdateHandle, func(downloaded, total int64)) (stagedPackagePaths, error)
-	relaunchFn     func(string, string, string, func()) error
-	emitHook       func(AppUpdateState)
+	checking                   bool
+	downloadCancel             context.CancelFunc
+	scheduleStop               chan struct{}
+	lastAttemptAt              time.Time
+	autoDownloadSkippedVersion string
+	lifetime                   context.Context
+	relaunching                bool
+	onReadyQuit                func()
+	emitQueue                  []AppUpdateState
+	emitRunning                bool
+	nowFn                      func() time.Time
+	initialDelay               time.Duration
+	checkInterval              time.Duration
+	retryInterval              time.Duration
+	pollInterval               time.Duration
+	checkFn                    func(context.Context) (*pendingUpdateHandle, error)
+	installFn                  func(context.Context, *pendingUpdateHandle, func(downloaded, total int64)) (stagedPackagePaths, error)
+	relaunchFn                 func(string, string, string, func()) error
+	emitHook                   func(AppUpdateState)
 }
 
 func newAppUpdater(profileDir, channel string, smoke bool) *appUpdaterManager {
@@ -225,34 +234,153 @@ func (m *appUpdaterManager) notifyOpenRequested() {
 	}
 }
 
+func (m *appUpdaterManager) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *appUpdaterManager) initialDelayOrDefault() time.Duration {
+	if m.initialDelay > 0 {
+		return m.initialDelay
+	}
+	return initialCheckDelay
+}
+
+func (m *appUpdaterManager) checkIntervalOrDefault() time.Duration {
+	if m.checkInterval > 0 {
+		return m.checkInterval
+	}
+	return defaultCheckInterval
+}
+
+func (m *appUpdaterManager) retryIntervalOrDefault() time.Duration {
+	if m.retryInterval > 0 {
+		return m.retryInterval
+	}
+	return failedCheckRetryInterval
+}
+
+func (m *appUpdaterManager) pollIntervalOrDefault() time.Duration {
+	if m.pollInterval > 0 {
+		return m.pollInterval
+	}
+	return schedulePollInterval
+}
+
+func (m *appUpdaterManager) isCheckDueLocked(now time.Time) bool {
+	if !m.state.Enabled || !m.state.AutomaticChecks || m.smoke {
+		return false
+	}
+	if m.checking || m.state.Status == "downloading" || m.state.Status == "ready" {
+		return false
+	}
+	// Strip monotonic component so sleep/wake wall-clock jumps are observed accurately on macOS.
+	wallNow := now.Round(0)
+	if !m.lastAttemptAt.IsZero() && wallNow.Sub(m.lastAttemptAt.Round(0)) < m.retryIntervalOrDefault() {
+		return false
+	}
+	if m.prefs.LastCheckedAt == "" {
+		return true
+	}
+	lastChecked, err := time.Parse(time.RFC3339, m.prefs.LastCheckedAt)
+	if err != nil {
+		return true
+	}
+	return wallNow.Sub(lastChecked) >= m.checkIntervalOrDefault()
+}
+
 func (m *appUpdaterManager) startSchedule(lifetime context.Context) {
 	m.mu.Lock()
 	m.lifetime = lifetime
-	enabled := m.state.Enabled
-	auto := m.state.AutomaticChecks
+	m.startScheduleLocked(true)
 	m.mu.Unlock()
-	if !enabled || !auto || m.smoke {
-		return
-	}
-	m.reschedule(initialCheckDelay)
 }
 
-func (m *appUpdaterManager) reschedule(delay time.Duration) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.timer != nil {
-		m.timer.Stop()
-		m.timer = nil
+func (m *appUpdaterManager) stopScheduleLocked() {
+	if m.scheduleStop != nil {
+		close(m.scheduleStop)
+		m.scheduleStop = nil
 	}
+}
+
+func (m *appUpdaterManager) startScheduleLocked(runInitial bool) {
+	m.stopScheduleLocked()
 	if !m.state.Enabled || !m.state.AutomaticChecks || m.smoke || m.lifetime == nil || m.lifetime.Err() != nil {
 		return
 	}
-	m.timer = time.AfterFunc(delay, func() {
-		ctx, cancel := context.WithTimeout(m.lifetime, 20*time.Second)
-		defer cancel()
-		_, _ = m.Check(ctx, false)
-		m.reschedule(defaultCheckInterval)
-	})
+	stopCh := make(chan struct{})
+	m.scheduleStop = stopCh
+	lifetime := m.lifetime
+	delay := m.initialDelayOrDefault()
+	poll := m.pollIntervalOrDefault()
+
+	go func() {
+		if runInitial {
+			initialTimer := time.NewTimer(delay)
+			select {
+			case <-initialTimer.C:
+				m.runAutoCheck(lifetime)
+			case <-stopCh:
+				initialTimer.Stop()
+				return
+			case <-lifetime.Done():
+				initialTimer.Stop()
+				return
+			}
+		}
+		ticker := time.NewTicker(poll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				_, _ = m.CheckIfDue(lifetime)
+			case <-stopCh:
+				return
+			case <-lifetime.Done():
+				return
+			}
+		}
+	}()
+}
+
+func (m *appUpdaterManager) runAutoCheck(parent context.Context) (AppUpdateState, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
+	defer cancel()
+	state, err := m.Check(ctx, false)
+	if err != nil {
+		return state, err
+	}
+	m.mu.Lock()
+	shouldAutoDownload := m.state.Enabled &&
+		m.state.AutomaticChecks &&
+		!m.smoke &&
+		m.state.Status == "available" &&
+		m.pending != nil &&
+		m.state.AvailableVersion != "" &&
+		m.autoDownloadSkippedVersion != m.state.AvailableVersion
+	m.mu.Unlock()
+	if shouldAutoDownload {
+		if dlState, dlErr := m.startDownload(false); dlErr == nil {
+			return dlState, nil
+		}
+	}
+	return state, nil
+}
+
+func (m *appUpdaterManager) CheckIfDue(ctx context.Context) (AppUpdateState, error) {
+	m.mu.Lock()
+	due := m.isCheckDueLocked(m.now())
+	state := m.state
+	m.mu.Unlock()
+	if !due {
+		return state, nil
+	}
+	return m.runAutoCheck(ctx)
 }
 
 func (m *appUpdaterManager) State() AppUpdateState {
@@ -267,16 +395,18 @@ func (m *appUpdaterManager) SetAutomaticChecks(on bool) (AppUpdateState, error) 
 	val := on
 	m.prefs.AutomaticChecks = &val
 	m.state.AutomaticChecks = on
+	if on {
+		m.autoDownloadSkippedVersion = ""
+	}
 	m.savePrefsLocked()
 	m.emitLocked()
+	if on {
+		m.startScheduleLocked(false)
+	} else {
+		m.stopScheduleLocked()
+	}
 	state := m.state
 	m.mu.Unlock()
-
-	if on {
-		m.reschedule(defaultCheckInterval)
-	} else {
-		m.reschedule(0)
-	}
 	return state, nil
 }
 
@@ -293,6 +423,7 @@ func (m *appUpdaterManager) Check(ctx context.Context, userInitiated bool) (AppU
 		return state, nil
 	}
 	m.checking = true
+	m.lastAttemptAt = m.now().Round(0)
 	m.state.Status = "checking"
 	m.state.Error = ""
 	checkFn := m.checkFn
@@ -306,7 +437,7 @@ func (m *appUpdaterManager) Check(ctx context.Context, userInitiated bool) (AppU
 	defer cancel()
 
 	pending, err := checkFn(checkCtx)
-	nowStr := time.Now().UTC().Format(time.RFC3339)
+	nowStr := m.now().UTC().Format(time.RFC3339)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -354,6 +485,10 @@ func (m *appUpdaterManager) Check(ctx context.Context, userInitiated bool) (AppU
 }
 
 func (m *appUpdaterManager) StartDownload() (AppUpdateState, error) {
+	return m.startDownload(true)
+}
+
+func (m *appUpdaterManager) startDownload(userInitiated bool) (AppUpdateState, error) {
 	m.mu.Lock()
 	if !m.state.Enabled {
 		state := m.state
@@ -371,6 +506,9 @@ func (m *appUpdaterManager) StartDownload() (AppUpdateState, error) {
 		m.mu.Unlock()
 		return state, errors.New("当前没有待下载的更新版本")
 	}
+	if userInitiated {
+		m.autoDownloadSkippedVersion = ""
+	}
 	parentCtx := m.lifetime
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -385,11 +523,11 @@ func (m *appUpdaterManager) StartDownload() (AppUpdateState, error) {
 	state := m.state
 	m.mu.Unlock()
 
-	go m.runDownload(dlCtx, pending)
+	go m.runDownload(dlCtx, pending, userInitiated)
 	return state, nil
 }
 
-func (m *appUpdaterManager) runDownload(ctx context.Context, pending *pendingUpdateHandle) {
+func (m *appUpdaterManager) runDownload(ctx context.Context, pending *pendingUpdateHandle, userInitiated bool) {
 	m.mu.Lock()
 	installFn := m.installFn
 	if installFn == nil {
@@ -436,8 +574,15 @@ func (m *appUpdaterManager) runDownload(ctx context.Context, pending *pendingUpd
 		return
 	}
 	if err != nil {
-		m.state.Status = "error"
-		m.state.Error = formatUpdaterError(err)
+		if userInitiated {
+			m.state.Status = "error"
+			m.state.Error = formatUpdaterError(err)
+		} else {
+			// Background silent download failed (e.g. transient network drop): stay available for manual or later retry.
+			m.state.Status = "available"
+			m.state.DownloadedBytes = 0
+			m.state.Error = ""
+		}
 		m.emitLocked()
 		return
 	}
@@ -454,6 +599,9 @@ func (m *appUpdaterManager) runDownload(ctx context.Context, pending *pendingUpd
 
 func (m *appUpdaterManager) CancelDownload() AppUpdateState {
 	m.mu.Lock()
+	if m.state.AvailableVersion != "" {
+		m.autoDownloadSkippedVersion = m.state.AvailableVersion
+	}
 	cancel := m.downloadCancel
 	m.mu.Unlock()
 	if cancel != nil {

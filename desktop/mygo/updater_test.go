@@ -507,3 +507,142 @@ func TestUpdaterManagerRelaunchAbortedByPrepareWindowResetsState(t *testing.T) {
 		t.Fatalf("expected retry after abort to succeed, got started=%v err=%v calls=%d", started, err, relaunchCalls)
 	}
 }
+
+func TestUpdaterAutoCheckUsesWallClockAcrossSleepAndAutoDownloadsToReady(t *testing.T) {
+	mgr := newAppUpdater(t.TempDir(), "test", false)
+	currentTime := time.Date(2026, 12, 17, 22, 56, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	mgr.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return currentTime
+	}
+	mgr.mu.Lock()
+	mgr.state.Enabled = true
+	mgr.state.UnavailableReason = ""
+	mgr.mu.Unlock()
+
+	var releaseAvailable bool
+	var checkCount int
+	var installCount int
+	mgr.checkFn = func(context.Context) (*pendingUpdateHandle, error) {
+		checkCount++
+		if !releaseAvailable {
+			return nil, nil
+		}
+		return &pendingUpdateHandle{
+			manifest: updateManifest{
+				Version: "0.2.23",
+				Notes:   "Auto update after sleep",
+				Date:    "2026-12-17T23:20:00Z",
+				Size:    512,
+			},
+		}, nil
+	}
+	mgr.installFn = func(_ context.Context, _ *pendingUpdateHandle, progress func(int64, int64)) (stagedPackagePaths, error) {
+		installCount++
+		progress(512, 512)
+		return stagedPackagePaths{workDir: "/tmp/auto-work", appDir: "/tmp/auto-work/app"}, nil
+	}
+
+	// First check: up-to-date.
+	st, err := mgr.CheckIfDue(context.Background())
+	if err != nil || st.Status != "up-to-date" || checkCount != 1 {
+		t.Fatalf("first CheckIfDue unexpected: state=%+v err=%v checks=%d", st, err, checkCount)
+	}
+
+	// 30 minutes later: not due yet.
+	clockMu.Lock()
+	currentTime = currentTime.Add(30 * time.Minute)
+	clockMu.Unlock()
+	releaseAvailable = true
+	st, err = mgr.CheckIfDue(context.Background())
+	if err != nil || checkCount != 1 {
+		t.Fatalf("expected throttled CheckIfDue before interval, got checks=%d state=%+v err=%v", checkCount, st, err)
+	}
+
+	// Overnight wall-clock jump (+8 hours across macOS sleep): immediately checks and auto-downloads to ready.
+	clockMu.Lock()
+	currentTime = currentTime.Add(8 * time.Hour)
+	clockMu.Unlock()
+	if _, err := mgr.CheckIfDue(context.Background()); err != nil {
+		t.Fatalf("post-sleep CheckIfDue failed: %v", err)
+	}
+	ready := waitForUpdaterState(t, mgr, "ready")
+	if ready.AvailableVersion != "0.2.23" || checkCount != 2 || installCount != 1 {
+		t.Fatalf("expected auto-downloaded ready 0.2.23, got state=%+v checks=%d installs=%d", ready, checkCount, installCount)
+	}
+}
+
+func TestUpdaterAutoCheckRetriesAfterFailureAndRespectsManualCancel(t *testing.T) {
+	mgr := newAppUpdater(t.TempDir(), "test", false)
+	currentTime := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	mgr.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return currentTime
+	}
+	mgr.mu.Lock()
+	mgr.state.Enabled = true
+	mgr.state.UnavailableReason = ""
+	mgr.mu.Unlock()
+
+	failNext := true
+	version := "0.2.23"
+	var checks int
+	mgr.checkFn = func(context.Context) (*pendingUpdateHandle, error) {
+		checks++
+		if failNext {
+			return nil, errors.New("network unreachable")
+		}
+		return &pendingUpdateHandle{
+			manifest: updateManifest{Version: version, Size: 1024},
+		}, nil
+	}
+
+	started := make(chan struct{}, 2)
+	mgr.installFn = func(ctx context.Context, _ *pendingUpdateHandle, _ func(int64, int64)) (stagedPackagePaths, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return stagedPackagePaths{}, ctx.Err()
+	}
+
+	// Initial network failure.
+	if _, err := mgr.CheckIfDue(context.Background()); err == nil || checks != 1 {
+		t.Fatalf("expected initial failure, got checks=%d err=%v", checks, err)
+	}
+	// 5 minutes later: still within 15m retry backoff.
+	clockMu.Lock()
+	currentTime = currentTime.Add(5 * time.Minute)
+	clockMu.Unlock()
+	if _, err := mgr.CheckIfDue(context.Background()); err != nil || checks != 1 {
+		t.Fatalf("expected backoff before 15m, got checks=%d err=%v", checks, err)
+	}
+
+	// 16 minutes later: retries and starts auto-download, then user cancels.
+	failNext = false
+	clockMu.Lock()
+	currentTime = currentTime.Add(16 * time.Minute)
+	clockMu.Unlock()
+	if _, err := mgr.CheckIfDue(context.Background()); err != nil {
+		t.Fatalf("retry CheckIfDue failed: %v", err)
+	}
+	<-started
+	mgr.CancelDownload()
+	st := waitForUpdaterState(t, mgr, "available")
+	if st.AvailableVersion != "0.2.23" {
+		t.Fatalf("expected available 0.2.23 after cancel, got %+v", st)
+	}
+
+	// 3 hours later: same canceled version must NOT auto-download again.
+	clockMu.Lock()
+	currentTime = currentTime.Add(3 * time.Hour)
+	clockMu.Unlock()
+	if _, err := mgr.CheckIfDue(context.Background()); err != nil {
+		t.Fatalf("recheck after cancel failed: %v", err)
+	}
+	if mgr.State().Status != "available" {
+		t.Fatalf("canceled version should stay available without re-downloading, got %+v", mgr.State())
+	}
+}

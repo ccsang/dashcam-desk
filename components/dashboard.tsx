@@ -417,6 +417,7 @@ function DashboardContent() {
   const [relaunchingUpdate, setRelaunchingUpdate] = React.useState(false);
   const [relaunchUpdateError, setRelaunchUpdateError] = React.useState('');
   const prevUpdateStatusRef = React.useRef<AppUpdateState['status'] | undefined>(undefined);
+  const manualUpdateDownloadRef = React.useRef(false);
   const applyAppUpdateState = React.useCallback((next: AppUpdateState | null | undefined) => {
     if (!next) return;
     setAppUpdateState((current) => {
@@ -457,14 +458,30 @@ function DashboardContent() {
     const prev = prevUpdateStatusRef.current;
     prevUpdateStatusRef.current = appUpdateState?.status;
     if (prev === 'downloading' && appUpdateState?.status === 'ready') {
-      setRelaunchUpdateError('');
-      setUpdateReadyPromptOpen(true);
+      if (manualUpdateDownloadRef.current) {
+        manualUpdateDownloadRef.current = false;
+        setRelaunchUpdateError('');
+        setUpdateReadyPromptOpen(true);
+      }
+    } else if (appUpdateState?.status && appUpdateState.status !== 'downloading') {
+      manualUpdateDownloadRef.current = false;
     }
   }, [appUpdateState?.status]);
   React.useEffect(() => {
     const updater = typeof window !== 'undefined' ? window.evidenceDesktop?.appUpdater : undefined;
     if (!updater) return;
     let active = true;
+    let lastWakeProbeAt = 0;
+    const probeIfDue = () => {
+      if (!active || !updater.checkIfDue) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastWakeProbeAt < 60_000) return;
+      lastWakeProbeAt = now;
+      void updater.checkIfDue().then(next => {
+        if (active && next) applyAppUpdateState(next);
+      }).catch(() => {});
+    };
     void updater.getState().then(next => {
       if (active && next) applyAppUpdateState(next);
     }).catch(() => {});
@@ -474,10 +491,18 @@ function DashboardContent() {
     const offOpen = updater.onOpenRequest?.(() => {
       if (active) setDesktopView('settings');
     });
+    const onFocus = () => probeIfDue();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') probeIfDue();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       active = false;
       offState?.();
       offOpen?.();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [applyAppUpdateState]);
   React.useEffect(() => {
@@ -3200,6 +3225,24 @@ function DashboardContent() {
           </Button>
         </nav>
         <div className="mygo-title-actions">
+          {appUpdateState?.status === 'ready' ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={relaunchingUpdate}
+              title={appUpdateState.availableVersion ? `重启并更新到 v${appUpdateState.availableVersion}` : '重启并更新'}
+              onClick={() => void relaunchForUpdate()}
+            >
+              <i className="mygo-status-dot" data-tone="attention" aria-hidden="true" />
+              <span>
+                {relaunchingUpdate
+                  ? '正在重启…'
+                  : appUpdateState.availableVersion
+                    ? `重启更新 v${appUpdateState.availableVersion}`
+                    : '重启并更新'}
+              </span>
+            </Button>
+          ) : null}
           <Button ref={tasksTriggerRef} size={attentionCount > 0 ? 'sm' : 'icon-sm'} variant="ghost"
             className="mygo-tasks-icon-btn"
             title={attentionCount > 0 ? `后台任务（${attentionCount} 项待处理）` : '后台任务'}
@@ -3745,10 +3788,14 @@ function DashboardContent() {
                       void window.evidenceDesktop?.appUpdater?.check().then(applyAppUpdateState).catch(() => {});
                     }}
                     onDownload={() => {
+                      manualUpdateDownloadRef.current = true;
                       setRelaunchUpdateError('');
-                      void window.evidenceDesktop?.appUpdater?.download().then(applyAppUpdateState).catch(() => {});
+                      void window.evidenceDesktop?.appUpdater?.download().then(applyAppUpdateState).catch(() => {
+                        manualUpdateDownloadRef.current = false;
+                      });
                     }}
                     onCancel={() => {
+                      manualUpdateDownloadRef.current = false;
                       void window.evidenceDesktop?.appUpdater?.cancel().then(applyAppUpdateState).catch(() => {});
                     }}
                     onRelaunch={() => {

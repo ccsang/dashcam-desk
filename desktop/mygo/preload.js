@@ -59,6 +59,7 @@
     appUpdater: Object.freeze({
       getState: () => call('GetAppUpdateState'),
       check: () => call('CheckForAppUpdates'),
+      checkIfDue: () => call('CheckAppUpdatesIfDue'),
       download: () => call('DownloadAppUpdate'),
       cancel: () => call('CancelAppUpdate'),
       relaunch: () => call('RelaunchToApplyUpdate'),

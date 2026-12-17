@@ -24,6 +24,7 @@ export interface AppUpdateState {
 export interface AppUpdaterBridge {
   getState: () => Promise<AppUpdateState>;
   check: () => Promise<AppUpdateState>;
+  checkIfDue?: () => Promise<AppUpdateState>;
   download: () => Promise<AppUpdateState>;
   cancel: () => Promise<AppUpdateState>;
   relaunch: () => Promise<boolean>;
