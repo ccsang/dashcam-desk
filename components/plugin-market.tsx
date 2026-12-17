@@ -1,16 +1,14 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowDown, ArrowUp, ChevronRight, Copy, ExternalLink, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Copy, ExternalLink, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Switch } from './ui/switch';
-import { PluginSignalChain } from './plugin-signal-chain';
 import { PluginSettingsForm } from './plugin-settings-form';
 import { formatVideoLimitMb } from '@/lib/export/upload-budget';
-import type { SignalChainNodeState } from '@/lib/plugins/signal-chain';
 import type { DesktopExtensionPoint, PluginListItem, PluginPackagePreview } from '@/lib/plugins/contracts';
 import type { CatalogPackageItem, CatalogQueryResult } from '@/lib/plugins/catalog';
 import { resolveLicenseApplyUrl } from '@/lib/plugins/license-url';
@@ -306,81 +304,22 @@ export function PluginMarket({
     [ids[index], ids[index + offset]] = [ids[index + offset], ids[index]];
     void mutate('/order', 'PUT', {point, ids});
   }
-  function focusPlugin(plugin: PluginListItem, pluginCategory: string) {
-    setSource('all');
-    setCategory(pluginCategory);
-    setQuery('');
-    toggleExpanded(plugin.id);
-    window.requestAnimationFrame(() => {
-      document.querySelector(`[data-plugin-id="${CSS.escape(plugin.id)}"]`)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
-      });
-    });
-  }
-  async function replaceSignalNode(node: SignalChainNodeState, targetPluginId: string | null) {
-    if (targetPluginId === null) {
-      for (const candidate of node.candidates) {
-        if (candidate.enabled && !candidate.fixed) {
-          if (!(await mutate(`/${candidate.id}/state`, 'PUT', {enabled: false}))) return;
-        }
-      }
-      return;
-    }
-    const target = all.find(entry => entry.id === targetPluginId);
-    if (!target) return;
-    let latestState: PluginMarketState | null = null;
-    if (!target.enabled) {
-      latestState = await mutate(`/${targetPluginId}/state`, 'PUT', {enabled: true});
-      if (!latestState) return;
-    }
-    if (node.mode === 'single') {
-      latestState = (await mutate('/default', 'PUT', {point: node.point, pluginId: targetPluginId})) ?? latestState;
-    } else if (node.mode === 'priority') {
-      const rest = all
-        .filter(entry => entry.manifest.provides.includes(node.point) && entry.id !== targetPluginId)
-        .map(entry => entry.id);
-      latestState = (await mutate('/order', 'PUT', {point: node.point, ids: [targetPluginId, ...rest]})) ?? latestState;
-    } else if (node.mode === 'multi') {
-      let disabledAny = false;
-      for (const candidate of node.candidates) {
-        if (candidate.id !== targetPluginId && candidate.enabled && !candidate.fixed) {
-          const next = await mutate(`/${candidate.id}/state`, 'PUT', {enabled: false});
-          if (!next) return;
-          latestState = next;
-          disabledAny = true;
-        }
-      }
-      if (!disabledAny && target.enabled) {
-        focusPlugin(latestState?.plugins.find(entry => entry.id === targetPluginId) ?? target, node.category);
-        return;
-      }
-    }
-    const updatedTarget = latestState?.plugins.find(entry => entry.id === targetPluginId) ?? target;
-    if (updatedTarget.status === 'pending') {
-      focusPlugin(updatedTarget, node.category);
-    }
-  }
   const activeSources = catalog?.sources ?? [];
   return <section className="mygo-plugin-market" aria-label="插件与市场">
-    {data && <PluginSignalChain
-      plugins={all}
-      defaults={data.defaults}
-      selectedCategory={category}
-      busy={busy}
-      onSelectCategory={nextCategory => {
-        if (source === 'catalog') setSource('all');
-        setCategory(nextCategory);
-      }}
-      onConfigurePlugin={focusPlugin}
-      onBrowseCatalog={nextCategory => {
-        setSource('catalog');
-        setCategory(nextCategory);
-        setQuery('');
-      }}
-      onReplaceNode={(node, targetId) => void replaceSignalNode(node, targetId)}
-      onOpenPedalboard={onOpenPedalboard}
-    />}
+    {onOpenPedalboard ? (
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button type="button" size="sm" variant="outline" onClick={onOpenPedalboard}>
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            <span>返回插件链路</span>
+          </Button>
+          <div className="min-w-0">
+            <h1 className="text-[15px] font-semibold leading-tight text-foreground">插件市场与管理</h1>
+            <p className="text-xs text-muted-foreground">浏览在线目录、导入本地插件包、管理市场源与许可证</p>
+          </div>
+        </div>
+      </div>
+    ) : null}
     <div className="mygo-plugin-toolbar">
       <div className="mygo-filter-group" aria-label="插件来源">
         {([['all', '全部'], ['builtin', '内置'], ['local', '本地'], ['catalog', '在线目录']] as const).map(([key, label]) => (

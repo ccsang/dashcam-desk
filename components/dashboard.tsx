@@ -1,6 +1,6 @@
 'use client';
 import {evidenceAnalysisKey,selectedAnalysisIssue,confirmedAnalysisPlate} from '../lib/review/evidence-analysis';
-import { Upload, ChartNoAxesColumn, FolderKanban, Blocks, Cable, ListTodo } from 'lucide-react';
+import { Upload, ChartNoAxesColumn, FolderKanban, Cable, ListTodo } from 'lucide-react';
 import type { StatisticsFilter } from '../lib/statistics/model';
 import { shanghaiMonth } from '../lib/statistics/model';
 import {SubmissionProvider,SubmissionTasks,useAutomaticSubmissions} from './automatic-submissions';
@@ -3115,10 +3115,8 @@ function DashboardContent() {
         <nav aria-label="主导航" className="mygo-primary-nav">
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'exports' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('exports')}><FolderKanban /><span>案件库</span></Button>
-          <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'chain' ? 'page' : undefined}
+          <Button variant="ghost" size="sm" aria-current={!selectedMatch && (desktopView === 'chain' || desktopView === 'plugins') ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('chain')}><Cable /><span>插件链路</span></Button>
-          <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'plugins' ? 'page' : undefined}
-            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('plugins')}><Blocks /><span>插件</span></Button>
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'statistics' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('statistics')}><ChartNoAxesColumn /><span>举报统计</span></Button>
           <Button variant="ghost" size="sm"
@@ -3203,7 +3201,7 @@ function DashboardContent() {
               <Button variant="ghost" aria-current={desktopView === 'submissions' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView==='submissions'?'nav-item-active':''}`} onClick={()=>setDesktopView('submissions')}>
                 <Upload />任务中心
               </Button>
-              <Button variant="ghost" aria-current={desktopView === 'chain' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView==='chain'?'nav-item-active':''}`} onClick={()=>setDesktopView('chain')}>
+              <Button variant="ghost" aria-current={desktopView === 'chain' || desktopView === 'plugins' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView==='chain' || desktopView==='plugins' ?'nav-item-active':''}`} onClick={()=>setDesktopView('chain')}>
                 <Cable />插件链路
               </Button>
               <Button variant="ghost" aria-current={desktopView === 'statistics' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView === 'statistics' ? 'nav-item-active statistics-nav-active' : ''}`} onClick={() => setDesktopView('statistics')}><ChartNoAxesColumn />举报统计</Button>

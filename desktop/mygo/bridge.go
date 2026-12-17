@@ -974,7 +974,9 @@ func smokeWindow(page *mygo.Page, fixture smokeMedia) error {
             throw new Error(message);
         };
         const textButton = (root, text) => [...root.querySelectorAll('button')].find(button => button.textContent.trim() === text);
-        (await waitFor(() => textButton(document.querySelector('[aria-label="主导航"]') ?? document, '插件'), '没有插件入口')).click();
+        (await waitFor(() => textButton(document.querySelector('[aria-label="主导航"]') ?? document, '插件链路'), '没有插件链路入口')).click();
+        const chainView = await waitFor(() => document.querySelector('[aria-label="插件效果器链路"]'), '插件链路页面未显示');
+        (await waitFor(() => textButton(chainView, '插件市场'), '插件市场入口未显示')).click();
         const market = await waitFor(() => document.querySelector('[aria-label="插件与市场"]'), '市场页面未显示');
         if (!['全部','内置','本地'].every(label => textButton(market, label)) || !market.querySelector('[aria-label="插件类型"]'))
             throw new Error('插件分类不完整');

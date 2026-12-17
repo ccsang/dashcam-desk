@@ -278,8 +278,13 @@ export function PluginPedalboardPage({
         ? `${summary.pendingCount} 项待配置 Key`
         : '全链路已就绪';
 
-  const transportPlugins = React.useMemo(
-    () => allPlugins.filter((entry) => entry.manifest.provides.includes('platform.transport@1')),
+  const standaloneTransportPlugins = React.useMemo(
+    () =>
+      allPlugins.filter(
+        (entry) =>
+          entry.manifest.provides.includes('platform.transport@1') &&
+          !entry.manifest.provides.includes('platform.material@1'),
+      ),
     [allPlugins],
   );
 
@@ -681,6 +686,9 @@ export function PluginPedalboardPage({
                                 : '无上传体积上限'}
                             </span>
                           ) : null}
+                          {candidate.manifest.provides.includes('platform.transport@1') ? (
+                            <span>含自动提交通道</span>
+                          ) : null}
                         </div>
                       </div>
 
@@ -783,16 +791,20 @@ export function PluginPedalboardPage({
             </div>
           )}
 
-          {/* Linked Transport Plugins for Export/Submit Stage */}
-          {selectedNode.point === 'platform.material@1' && transportPlugins.length > 0 ? (
+          {/* Standalone Transport Plugins (not already listed as a combined material+transport plugin above) */}
+          {selectedNode.point === 'platform.material@1' && standaloneTransportPlugins.length > 0 ? (
             <div className="space-y-2.5 pt-2">
               <div className="text-xs font-medium text-muted-foreground">
-                联动自动提交通道（与导出规格配合使用，可独立开关与配置）
+                独立自动提交通道（与导出规格配合使用，可独立开关与配置）
               </div>
               <div className="chain-plugin-grid" data-count="multi">
-                {transportPlugins.map((transport) => {
+                {standaloneTransportPlugins.map((transport) => {
                   const statusInfo = formatPluginStatus(transport);
-                  const expanded = isCardExpanded(transport, transport.enabled, transportPlugins.length);
+                  const expanded = isCardExpanded(
+                    transport,
+                    transport.enabled,
+                    standaloneTransportPlugins.length,
+                  );
                   return (
                     <article key={transport.id} className="chain-plugin-card">
                       <div className="chain-plugin-card-head">
