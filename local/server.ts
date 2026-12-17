@@ -1,7 +1,7 @@
 import { PluginRegistry } from '../lib/plugins/registry.ts';
 import { LocalAmapSettingsStore, normalizeAmapKey } from '../lib/recognition/amap-settings-store.ts';
 import { amapPluginId, amapSecretSlot } from '../lib/plugins/legacy-geo.ts';
-import { builtinPlugins, builtinPluginHashes } from '../plugins/builtin/index.ts';
+import { selectHostBuiltinPlugins, builtinPluginHashes } from '../plugins/builtin/index.ts';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {constants,createReadStream,writeSync} from 'node:fs';
 import {access,open,stat,realpath} from 'node:fs/promises';
@@ -151,9 +151,15 @@ const testCa = allowLoopbackForTest && process.env.ACCIDANT_MYGO_TEST_CA_PATH
       try { return await h.readFile(); } finally { await h.close(); }
     }).catch(() => undefined)
   : undefined;
+if (!process.env.ACCIDANT_VT_SR_HELPER) {
+  const bundledVtSr = resolve(packageRoot, 'runtime/vt-sr-ocr');
+  if ((await stat(bundledVtSr).catch(() => null))?.isFile()) {
+    process.env.ACCIDANT_VT_SR_HELPER = bundledVtSr;
+  }
+}
 const plugins = pluginProfile ? await PluginRegistry.open({
   profile: pluginProfile,
-  builtins: builtinPlugins,
+  builtins: selectHostBuiltinPlugins(),
   builtinHashes: builtinPluginHashes,
   ...(trustedPublishers ? {trustedPublishers} : {}),
   ...(allowLoopbackForTest ? {allowLoopbackForTest} : {}),

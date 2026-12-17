@@ -282,8 +282,9 @@ async function packageApp(output) {
     const bundledFfmpegSrc = await resolveOptionalBinary(bundleFfmpegArg, 'ACCIDANT_BUNDLE_FFMPEG', '内嵌 FFmpeg');
     let bundledNodeDest = null;
     let bundledFfmpegDest = null;
-    if (bundledNodeSrc || bundledFfmpegSrc) {
-      const runtimeDir = join(resources, 'runtime');
+    let bundledVtSrDest = null;
+    const runtimeDir = join(resources, 'runtime');
+    if (bundledNodeSrc || bundledFfmpegSrc || process.arch === 'arm64') {
       await mkdir(runtimeDir, { recursive: true });
       if (bundledNodeSrc) {
         bundledNodeDest = join(runtimeDir, 'node');
@@ -294,6 +295,25 @@ async function packageApp(output) {
         bundledFfmpegDest = join(runtimeDir, 'ffmpeg');
         await copyFile(bundledFfmpegSrc, bundledFfmpegDest);
         await chmod(bundledFfmpegDest, 0o755);
+      }
+      if (process.arch === 'arm64') {
+        bundledVtSrDest = join(runtimeDir, 'vt-sr-ocr');
+        execFileSync('/usr/bin/clang', [
+          '-O2',
+          '-fobjc-arc',
+          '-mmacosx-version-min=14.0',
+          '-framework', 'Foundation',
+          '-framework', 'AppKit',
+          '-framework', 'CoreImage',
+          '-framework', 'CoreMedia',
+          '-framework', 'CoreVideo',
+          '-framework', 'ImageIO',
+          '-framework', 'VideoToolbox',
+          '-framework', 'Vision',
+          join(root, 'scripts/vt-sr-ocr.m'),
+          '-o', bundledVtSrDest,
+        ], { stdio: 'inherit' });
+        await chmod(bundledVtSrDest, 0o755);
       }
     }
     await cp(join(root, 'THIRD_PARTY_NOTICES.txt'), join(resources, 'THIRD_PARTY_NOTICES.txt'));
@@ -356,6 +376,7 @@ async function packageApp(output) {
     for (const binding of nativeBindings) sign(binding);
     if (bundledNodeDest) sign(bundledNodeDest, join(root, 'desktop/mygo/entitlements-node.plist'));
     if (bundledFfmpegDest) sign(bundledFfmpegDest);
+    if (bundledVtSrDest) sign(bundledVtSrDest);
     sign(app);
     const requirement = productionSigning ? [
       '--test-requirement', `=identifier "${bundleId}" and certificate leaf = H"${signingIdentity}"`,
