@@ -158,138 +158,227 @@ export function CaseLifecycle({
     }
   }
   const Actions = compact ? 'details' : 'div';
+  const buttonSize = compact ? 'sm' : 'default';
+  const iconSize = compact ? 'icon-sm' : 'icon';
+  const isOffline = Boolean(row && offlineStates.includes(row.workflowState));
+  const showSubmit = Boolean(
+    row && !compact && ['awaiting_export', 'awaiting_submission'].includes(row.workflowState),
+  );
+  const showSync = Boolean(
+    row && ['awaiting_review', 'approved', 'rejected'].includes(row.workflowState),
+  );
+  const caseJob = submissions.jobs.findLast((job) => job.caseId === eventId);
+  const hasAutoActions = Boolean(
+    row && (showSubmit || showSync || (caseJob && (compact || caseJob.state !== 'succeeded'))),
+  );
+  const hasReselect = Boolean(row?.workflowState === 'rejected' && onReselect);
+  const hasTransferOffline = Boolean(row && canTransferOffline(row.workflowState));
+  const hasManualSubmit = Boolean(row?.workflowState === 'awaiting_submission');
+  const hasReviewAction = Boolean(
+    row && ['awaiting_review', 'approved', 'rejected'].includes(row.workflowState),
+  );
+  const hasHistory = Boolean(row?.history?.length);
+  const hasActionButtons =
+    hasAutoActions || hasReselect || hasTransferOffline || hasManualSubmit || hasReviewAction;
+  const hasSecondaryActions = hasActionButtons || hasHistory;
+  const showHeader = !hideState || Boolean(row && onAdditionalCase);
   return (
     <div className="space-y-2">
-      {!hideState ? <div className="flex items-center justify-between gap-2">
-        {compact && !quiet ? <h2 className="text-sm font-semibold">本案资料</h2> : null}
-        <span className="text-xs text-muted-foreground">
-          {row ? <CaseStateBadge state={row.workflowState} /> : '正在读取状态…'}
-        </span>
-      </div> : null}
+      {showHeader ? (
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {!hideState ? (
+              <div className="flex items-center gap-2">
+                {compact && !quiet ? <h2 className="text-sm font-semibold">本案资料</h2> : null}
+                <span className="text-xs text-muted-foreground">
+                  {row ? <CaseStateBadge state={row.workflowState} /> : '正在读取状态…'}
+                </span>
+              </div>
+            ) : null}
+            {row && onAdditionalCase ? (
+              <Button
+                size={buttonSize}
+                variant="outline"
+                disabled={busy || additionalCaseDisabled}
+                onClick={() => void addCase()}
+              >
+                <Plus />用此素材新增举报
+              </Button>
+            ) : null}
+          </div>
+          {row && onAdditionalCase && !quiet ? (
+            <p className="text-xs text-muted-foreground">
+              同一视频有多辆车违章时，可分别选材和提交。
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {row?.workflowState === 'rejected' ? <p aria-label="未通过原因" className="whitespace-pre-wrap break-words rounded-md bg-amber-50 p-2 text-xs leading-5 text-amber-900">
         {row.platformReview?.note || '平台尚未提供未通过原因，可同步审核状态更新。'}
       </p> : null}
-      {row && onAdditionalCase ? <div className="space-y-1">
-        <Button variant="outline" disabled={busy || additionalCaseDisabled} onClick={() => void addCase()}>
-          <Plus />用此素材新增举报
-        </Button>
-        {!quiet ? <p className="text-xs text-muted-foreground">同一视频有多辆车违章时，可分别选材和提交。</p> : null}
-      </div> : null}
       {row?.workflowState === 'ignored' ? (
-        <Button disabled={busy || restoreDisabled} onClick={() => void command('restore')}>
+        <Button size={buttonSize} disabled={busy || restoreDisabled} onClick={() => void command('restore')}>
           恢复案件
         </Button>
       ) : null}
-      {!compact && row && offlineStates.includes(row.workflowState) ? (
-        <OfflineReportButton
-          caseId={eventId}
-          beforeOpen={beforeCommand}
-          disabled={busy}
-          canRecordReported={row.workflowState === 'offline_pending'}
-          onReported={() => {
-            setReload((n) => n + 1);
-            onChanged?.();
-          }}
-        />
-      ) : null}
-      <Actions className="space-y-2">
-      {compact ? <summary className="cursor-pointer py-0.5 text-xs text-muted-foreground">其他处理</summary> : null}
-      <div className={compact ? 'mt-2.5 flex flex-wrap items-center gap-2.5 pt-0.5' : 'space-y-2'}>
-      {compact && row && offlineStates.includes(row.workflowState) ? (
-        <OfflineReportButton
-          caseId={eventId}
-          beforeOpen={beforeCommand}
-          disabled={busy}
-          canRecordReported={row.workflowState === 'offline_pending'}
-          onReported={() => {
-            setReload((n) => n + 1);
-            onChanged?.();
-          }}
-        />
-      ) : null}
-      {row ? (
-        <AutomaticCaseActions
-          caseId={eventId}
-          showCompletedFeedback={compact}
-          submit={!compact && ['awaiting_export', 'awaiting_submission'].includes(
-            row.workflowState,
-          )}
-          sync={['awaiting_review', 'approved', 'rejected'].includes(
-            row.workflowState,
-          )}
-          disabled={busy || disabled}
-          beforeAction={beforeCommand}
-        />
-      ) : null}
-      {row?.workflowState === 'rejected' && onReselect ? (
-        <div className="space-y-2">
-          <Button disabled={busy || disabled} onClick={() => void command('reselect_evidence')}>
-            重新选材
-          </Button>
-          <p className="text-xs text-muted-foreground">复核新材料后可再次提交，上一轮材料和审核记录会保留。</p>
+      {isOffline && row ? (
+        <div className="space-y-2 rounded-lg border border-border/70 bg-muted/35 p-2.5">
+          {row.offlineReferral?.note || row.offlineReferral?.reportedAt ? (
+            <div className="space-y-0.5 text-xs leading-5 text-muted-foreground">
+              {row.offlineReferral?.note ? (
+                <p
+                  title={row.offlineReferral.note}
+                  className="line-clamp-2 whitespace-pre-wrap break-words text-foreground/85"
+                >
+                  {row.offlineReferral.note}
+                </p>
+              ) : null}
+              {row.offlineReferral?.reportedAt ? (
+                <p>已反馈 · {new Date(row.offlineReferral.reportedAt).toLocaleString('zh-CN')}</p>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <OfflineReportButton
+              caseId={eventId}
+              size={buttonSize}
+              beforeOpen={beforeCommand}
+              disabled={busy}
+              canRecordReported={row.workflowState === 'offline_pending'}
+              onReported={() => {
+                setReload((n) => n + 1);
+                onChanged?.();
+              }}
+            />
+            {row.workflowState === 'offline_pending' ? (
+              <Button
+                size={buttonSize}
+                variant="outline"
+                disabled={busy || disabled}
+                onClick={() => setOfflineAction('offline_reported')}
+              >
+                记录线下反馈
+              </Button>
+            ) : null}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size={iconSize}
+                    className="ml-auto"
+                    disabled={busy || disabled}
+                    aria-label="线下反馈更多操作"
+                  />
+                }
+              >
+                <MoreHorizontal />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setOfflineAction('update_offline')}>
+                  修改反馈备注
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void command('offline_online')}>
+                  恢复线上提交流程
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
       ) : null}
-      {row && canTransferOffline(row.workflowState) ? <Button variant="outline" disabled={busy||disabled} onClick={()=>setOfflineAction('transfer_offline')}><MessagesSquare />转线下反馈</Button> : null}
-      {row && offlineStates.includes(row.workflowState) ? <div className="space-y-2">
-        {row.offlineReferral?.note ? <p title={row.offlineReferral.note} className="max-w-sm line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground">{row.offlineReferral.note}</p> : null}
-        {row.offlineReferral?.reportedAt ? <p className="text-xs text-muted-foreground">已反馈 · {new Date(row.offlineReferral.reportedAt).toLocaleString('zh-CN')}</p> : null}
-        <div className="flex items-center gap-2">
-          {row.workflowState==='offline_pending' ? <Button variant="outline" disabled={busy||disabled} onClick={()=>setOfflineAction('offline_reported')}>记录线下反馈</Button> : null}
-          <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon" disabled={busy||disabled} aria-label="线下反馈更多操作" />}><MoreHorizontal /></DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={()=>setOfflineAction('update_offline')}>修改反馈备注</DropdownMenuItem>
-              <DropdownMenuItem onClick={()=>void command('offline_online')}>恢复线上提交流程</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div> : null}
-      {row?.workflowState === 'awaiting_submission' ? (
-        <Button
-          disabled={busy || disabled}
-          variant="ghost"
-          onClick={() => void command('submit')}
-        >
-          已在小程序手动提交
-        </Button>
+      {hasSecondaryActions ? (
+        <Actions className="space-y-2">
+          {compact ? (
+            <summary className="cursor-pointer py-0.5 text-xs text-muted-foreground select-none">
+              其他处理
+            </summary>
+          ) : null}
+          <div className={compact ? 'mt-2 space-y-2' : 'space-y-2'}>
+            {hasActionButtons ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {row ? (
+                  <AutomaticCaseActions
+                    caseId={eventId}
+                    size={buttonSize}
+                    showCompletedFeedback={compact}
+                    submit={showSubmit}
+                    sync={showSync}
+                    disabled={busy || disabled}
+                    beforeAction={beforeCommand}
+                  />
+                ) : null}
+                {hasReselect ? (
+                  <Button
+                    size={buttonSize}
+                    disabled={busy || disabled}
+                    onClick={() => void command('reselect_evidence')}
+                  >
+                    重新选材
+                  </Button>
+                ) : null}
+                {hasTransferOffline ? (
+                  <Button
+                    size={buttonSize}
+                    variant="outline"
+                    disabled={busy || disabled}
+                    onClick={() => setOfflineAction('transfer_offline')}
+                  >
+                    <MessagesSquare />转线下反馈
+                  </Button>
+                ) : null}
+                {hasReviewAction && row ? (
+                  <Button
+                    size={buttonSize}
+                    variant={
+                      row.workflowState === 'awaiting_review' ? 'default' : 'outline'
+                    }
+                    disabled={busy || disabled}
+                    onClick={() => setOpen(true)}
+                  >
+                    {row.workflowState === 'awaiting_review'
+                      ? '记录审核结果'
+                      : '更正审核结果'}
+                  </Button>
+                ) : null}
+                {hasManualSubmit ? (
+                  <Button
+                    size={buttonSize}
+                    disabled={busy || disabled}
+                    variant="ghost"
+                    onClick={() => void command('submit')}
+                  >
+                    已在小程序手动提交
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {hasReselect ? (
+              <p className="text-xs text-muted-foreground">
+                复核新材料后可再次提交，上一轮材料和审核记录会保留。
+              </p>
+            ) : null}
+            {hasHistory && row?.history ? (
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer">
+                  审核记录 · {row.history.length}
+                </summary>
+                <ul className="mt-2 space-y-2">
+                  {row.history.map((item, i) => (
+                    <li key={`${item.createdAt}-${i}`}>
+                      {new Date(item.createdAt).toLocaleString('zh-CN')} ·{' '}
+                      {item.result === 'approved' ? '审核通过' : '审核未通过'}
+                      {item.note ? ` · ${item.note}` : ''}
+                      <span className="block truncate" title={item.exportId}>
+                        导出版本：{item.exportId}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </div>
+        </Actions>
       ) : null}
-      {row &&
-      ['awaiting_review', 'approved', 'rejected'].includes(
-        row.workflowState,
-      ) ? (
-        <Button
-          variant={
-            row.workflowState === 'awaiting_review' ? 'default' : 'outline'
-          }
-          disabled={busy || disabled}
-          onClick={() => setOpen(true)}
-        >
-          {row.workflowState === 'awaiting_review'
-            ? '记录审核结果'
-            : '更正审核结果'}
-        </Button>
-      ) : null}
-      {row?.history?.length ? (
-        <details className="text-xs text-muted-foreground">
-          <summary className="cursor-pointer">
-            审核记录 · {row.history.length}
-          </summary>
-          <ul className="mt-2 space-y-2">
-            {row.history.map((item, i) => (
-              <li key={`${item.createdAt}-${i}`}>
-                {new Date(item.createdAt).toLocaleString('zh-CN')} ·{' '}
-                {item.result === 'approved' ? '审核通过' : '审核未通过'}
-                {item.note ? ` · ${item.note}` : ''}
-                <span className="block truncate" title={item.exportId}>
-                  导出版本：{item.exportId}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
-      </div>
-      </Actions>
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           {error}

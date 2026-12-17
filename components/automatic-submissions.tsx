@@ -735,6 +735,7 @@ export function AutomaticCaseActions({
   showCompletedFeedback = true,
   hidePrimarySubmit = false,
   reviewedExportId,
+  size = 'default',
 }: {
   caseId: string;
   submit?: boolean;
@@ -744,6 +745,7 @@ export function AutomaticCaseActions({
   showCompletedFeedback?: boolean;
   hidePrimarySubmit?: boolean;
   reviewedExportId?: string;
+  size?: React.ComponentProps<typeof Button>['size'];
 }) {
   const queue = useAutomaticSubmissions();
   const [busy, setBusy] = React.useState(false);
@@ -783,9 +785,10 @@ export function AutomaticCaseActions({
     return null;
   }
   return (
-    <span className="inline-flex flex-wrap items-center gap-2">
+    <span className={`inline-flex flex-wrap items-center ${size === 'sm' ? 'gap-1.5' : 'gap-2'}`}>
       {hasSubmitButton ? (
         <Button
+          size={size}
           disabled={disabled || busy || Boolean(active || block)}
           title={block ? (block.state === 'uncertain' ? '先核对原提交结果' : '本案已有提交记录') : undefined}
           onClick={() => void request('submit')}
@@ -796,6 +799,7 @@ export function AutomaticCaseActions({
       ) : null}
       {hasSyncButton ? (
         <Button
+          size={size}
           variant="outline"
           disabled={disabled || busy || Boolean(active)}
           onClick={() => void request('sync')}

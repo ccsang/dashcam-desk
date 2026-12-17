@@ -38,6 +38,7 @@ export function OfflineReportButton({
   beforeOpen,
   label = '线下举报材料',
   variant = 'outline',
+  size = 'default',
   className,
   canRecordReported = false,
   onReported,
@@ -47,6 +48,7 @@ export function OfflineReportButton({
   beforeOpen?: () => Promise<boolean>;
   label?: string;
   variant?: React.ComponentProps<typeof Button>['variant'];
+  size?: React.ComponentProps<typeof Button>['size'];
   className?: string;
   canRecordReported?: boolean;
   onReported?: () => void;
@@ -56,7 +58,7 @@ export function OfflineReportButton({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
         render={
-          <Button variant={variant} className={className} disabled={disabled} />
+          <Button variant={variant} size={size} className={className} disabled={disabled} />
         }
       >
         <FileText aria-hidden="true" />
