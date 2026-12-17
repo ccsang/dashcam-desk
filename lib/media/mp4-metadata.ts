@@ -496,12 +496,26 @@ export async function parseMp4Metadata(path: string): Promise<Mp4FileMetadata | 
     const parsedEpoch = rawCreationTime ? Date.parse(rawCreationTime) : NaN;
     const createdAt = Number.isFinite(parsedEpoch) ? new Date(parsedEpoch) : null;
 
+    let firstMoovGps: GeoPoint | null = udtaMeta.gps;
+    if (!firstMoovGps) {
+      const moovGpsEntries = readMoovGpsIndexEntries(rootChildren, moov, top.fileSize);
+      for (const entry of moovGpsEntries.slice(0, 5)) {
+        const chunk = await readExact(handle, entry.offset, entry.size);
+        if (!chunk) continue;
+        const pts = extractGpsPointsFromText(chunk.toString('latin1'));
+        if (pts.length > 0) {
+          firstMoovGps = pts[0].gps;
+          break;
+        }
+      }
+    }
+
     return {
       durationSeconds,
       durationMs,
       createdAt,
       rawCreationTime,
-      gps: udtaMeta.gps,
+      gps: firstMoovGps,
       video,
       audio,
     };
@@ -658,6 +672,72 @@ function readChunkOffsets(stblChildren: BoxSlice[], moov: Buffer): number[] {
   return [];
 }
 
+function readMoovGpsIndexEntries(
+  rootChildren: readonly BoxSlice[],
+  moov: Buffer,
+  fileSize: number,
+): Array<{ offset: number; size: number }> {
+  const entries: Array<{ offset: number; size: number }> = [];
+  const gpsBoxes: BoxSlice[] = [];
+  for (const child of rootChildren) {
+    if (child.type === 'gps ') gpsBoxes.push(child);
+    else if (child.type === 'udta') {
+      for (const sub of childBoxes(moov, child.contentStart, child.end)) {
+        if (sub.type === 'gps ') gpsBoxes.push(sub);
+      }
+    }
+  }
+
+  for (const box of gpsBoxes) {
+    const start = box.contentStart;
+    const len = box.end - start;
+    if (len < 16) continue;
+
+    // Novatek/Vantrue moov/gps index format:
+    // [0..3] version/flags (e.g. 0x00000101), [4..7] entryCount, followed by (uint32 offset, uint32 size) pairs.
+    const declaredCount = moov.readUInt32BE(start + 4);
+    const maxPairs = Math.floor((len - 8) / 8);
+    const pairCount =
+      declaredCount > 0 && declaredCount <= maxPairs ? declaredCount : maxPairs;
+
+    let added = 0;
+    for (let i = 0; i < pairCount; i += 1) {
+      const pos = start + 8 + i * 8;
+      const offset = moov.readUInt32BE(pos);
+      const size = moov.readUInt32BE(pos + 4);
+      if (offset > 0 && size >= 24 && size <= 262_144 && offset + size <= fileSize) {
+        entries.push({ offset, size });
+        added += 1;
+      }
+    }
+
+    // Fallback for 64-bit offset tables (uint64 offset + uint32 size or uint64 offset + uint64 size)
+    if (added === 0 && len >= 20) {
+      const stride = declaredCount > 0 && 8 + declaredCount * 16 <= len ? 16 : 12;
+      const maxBigPairs = Math.floor((len - 8) / stride);
+      const bigCount =
+        declaredCount > 0 && declaredCount <= maxBigPairs ? declaredCount : maxBigPairs;
+      for (let i = 0; i < bigCount; i += 1) {
+        const pos = start + 8 + i * stride;
+        const offset = Number(moov.readBigUInt64BE(pos));
+        const size = stride === 16 ? Number(moov.readBigUInt64BE(pos + 8)) : moov.readUInt32BE(pos + 8);
+        if (
+          Number.isSafeInteger(offset) &&
+          Number.isSafeInteger(size) &&
+          offset > 0 &&
+          size >= 24 &&
+          size <= 262_144 &&
+          offset + size <= fileSize
+        ) {
+          entries.push({ offset, size });
+        }
+      }
+    }
+  }
+
+  return entries;
+}
+
 /**
  * Extract embedded GPS track points from dashcam MP4 metadata tracks or
  * dashcam `free`/`gps `/`udta` boxes without launching ExifTool.
@@ -687,6 +767,13 @@ export async function parseMp4EmbeddedGpsTrack(path: string): Promise<GpsTrackPo
         points.push(...extractGpsPointsFromText(moov.toString('latin1')));
         const rootChildren = childBoxes(moov, 8, moov.length);
         let readTrackBytes = 0;
+        for (const entry of readMoovGpsIndexEntries(rootChildren, moov, top.fileSize)) {
+          if (readTrackBytes >= MAX_METADATA_TRACK_BYTES) break;
+          const len = Math.min(entry.size, MAX_METADATA_TRACK_BYTES - readTrackBytes);
+          const chunk = await readExact(handle, entry.offset, len);
+          readTrackBytes += len;
+          if (chunk) points.push(...extractGpsPointsFromText(chunk.toString('latin1')));
+        }
         for (const trak of rootChildren) {
           if (trak.type !== 'trak' || readTrackBytes >= MAX_METADATA_TRACK_BYTES) continue;
           const mdia = childBoxes(moov, trak.contentStart, trak.end).find((b) => b.type === 'mdia');

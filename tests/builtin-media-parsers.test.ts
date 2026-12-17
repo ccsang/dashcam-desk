@@ -202,3 +202,71 @@ void test('builtin MP4 embedded GPS parser extracts NMEA RMC sentences from free
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+void test('builtin MP4 parser extracts Novatek/Vantrue moov/gps index table chunks embedded inside mdat', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'builtin-mp4-moov-gps-'));
+  const previousPath = process.env.PATH;
+  const previousExiftool = process.env.EXIFTOOL_PATH;
+  try {
+    const mp4 = join(root, 'novatek.mp4');
+    const ftyp = box('ftyp', Buffer.from('isom\0\0\x02\0isom', 'latin1'));
+    const chunk1 = box(
+      'free',
+      Buffer.concat([
+        Buffer.from('GPS ', 'latin1'),
+        Buffer.alloc(32),
+        Buffer.from('$GNRMC,081501.000,A,3015.0000,N,12030.0000,E,15.0,90.0,100626,,,A*00\r\n', 'latin1'),
+      ]),
+    );
+    const chunk2 = box(
+      'free',
+      Buffer.concat([
+        Buffer.from('GPS ', 'latin1'),
+        Buffer.alloc(32),
+        Buffer.from('$GNRMC,081502.000,A,3015.0600,N,12030.1200,E,16.0,90.0,100626,,,A*00\r\n', 'latin1'),
+      ]),
+    );
+    const mvhd = box('mvhd', Buffer.alloc(20));
+    // Placeholder moov/gps index box with 2 entries: 4-byte version/flags + 4-byte count + 2 * 8-byte (offset, size)
+    const gpsIndexSize = 8 + 8 + 16;
+    const moovSize = 8 + mvhd.length + gpsIndexSize;
+    const mdatHeaderSize = 8;
+    const padBeforeChunk1 = Buffer.alloc(128, 0xaa);
+    const padBetween = Buffer.alloc(64, 0xbb);
+    const chunk1Offset = ftyp.length + moovSize + mdatHeaderSize + padBeforeChunk1.length;
+    const chunk2Offset = chunk1Offset + chunk1.length + padBetween.length;
+
+    const gpsPayload = Buffer.alloc(8 + 16);
+    gpsPayload.writeUInt32BE(0x00000101, 0);
+    gpsPayload.writeUInt32BE(2, 4);
+    gpsPayload.writeUInt32BE(chunk1Offset, 8);
+    gpsPayload.writeUInt32BE(chunk1.length, 12);
+    gpsPayload.writeUInt32BE(chunk2Offset, 16);
+    gpsPayload.writeUInt32BE(chunk2.length, 20);
+
+    const moov = box('moov', Buffer.concat([mvhd, box('gps ', gpsPayload)]));
+    assert.equal(moov.length, moovSize);
+    const mdat = box('mdat', Buffer.concat([padBeforeChunk1, chunk1, padBetween, chunk2]));
+    writeFileSync(mp4, Buffer.concat([ftyp, moov, mdat]));
+
+    process.env.PATH = '';
+    delete process.env.EXIFTOOL_PATH;
+
+    const track = await parseMp4EmbeddedGpsTrack(mp4);
+    assert.equal(track.length, 2);
+    assert.ok(Math.abs(track[0].gps.latitude - 30.25) < 1e-6);
+    assert.ok(Math.abs(track[0].gps.longitude - 120.5) < 1e-6);
+    assert.equal(track[0].capturedAt.toISOString(), '2026-06-10T08:15:01.000Z');
+    assert.equal(track[1].capturedAt.toISOString(), '2026-06-10T08:15:02.000Z');
+
+    const meta = await parseMp4Metadata(mp4);
+    assert.ok(meta?.gps, 'parseMp4Metadata should expose initial GPS from moov/gps index');
+    assert.ok(Math.abs(meta.gps.latitude - 30.25) < 1e-6);
+    assert.ok(Math.abs(meta.gps.longitude - 120.5) < 1e-6);
+  } finally {
+    process.env.PATH = previousPath;
+    if (previousExiftool === undefined) delete process.env.EXIFTOOL_PATH;
+    else process.env.EXIFTOOL_PATH = previousExiftool;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -143,7 +143,7 @@ export function gpsFromExiftool(data: Record<string, unknown>): GeoPoint | null 
 /** Embedded GPS is read only for matched event clips, never to analyze all footage. */
 export async function readEmbeddedGpsTrack(path: string): Promise<GpsTrackPoint[]> {
   if (!process.env.EXIFTOOL_PATH) {
-    const builtin = await cachedFileJson(path, 'gps-track-v2:builtin', () =>
+    const builtin = await cachedFileJson(path, 'gps-track-v3:builtin', () =>
       parseMp4EmbeddedGpsTrack(path),
     ).catch(() => [] as GpsTrackPoint[]);
     if (builtin.length > 0) {
