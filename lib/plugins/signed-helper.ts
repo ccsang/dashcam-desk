@@ -24,6 +24,23 @@ import type {
   PluginHealth,
 } from './contracts.ts';
 
+export interface HelperTimeoutOptions {
+  /** Max time without any progress update before terminating the helper process. */
+  idleTimeoutMs: number;
+  /** Hard wall-clock ceiling even when progress heartbeats keep arriving. */
+  maxTimeoutMs: number;
+}
+
+export const DEFAULT_HELPER_TIMEOUT: HelperTimeoutOptions = {
+  idleTimeoutMs: 240_000,
+  maxTimeoutMs: 240_000,
+};
+
+export const UPLOAD_HELPER_TIMEOUT: HelperTimeoutOptions = {
+  idleTimeoutMs: 240_000,
+  maxTimeoutMs: 1_800_000,
+};
+
 export interface SignedHelperOptions {
   manifest: DesktopPluginManifest;
   binaryPath: string;
@@ -46,14 +63,17 @@ interface HelperResponse {
   error?: { kind?: string; message?: string };
 }
 
-function invokeHelper(
+export function invokeHelper(
   binaryPath: string,
   payload: Record<string, unknown>,
   onProgress?: (percent: number, message: string) => void,
-  timeoutMs = 240_000,
+  timeout: number | HelperTimeoutOptions = DEFAULT_HELPER_TIMEOUT,
   testCaFile?: string,
 ): Promise<HelperResponse> {
   chmodSync(binaryPath, 0o700);
+  const idleTimeoutMs = typeof timeout === 'number' ? timeout : timeout.idleTimeoutMs;
+  const maxTimeoutMs = typeof timeout === 'number' ? timeout : Math.max(timeout.idleTimeoutMs, timeout.maxTimeoutMs);
+
   return new Promise((resolve, reject) => {
     const child = spawn(binaryPath, [], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -61,22 +81,55 @@ function invokeHelper(
       ...(testCaFile ? { env: { ...process.env, MYGO_TEST_CA_FILE: testCaFile } } : {}),
     });
     const stdoutChunks: Buffer[] = [];
+    const rl = createInterface({ input: child.stderr });
     let settled = false;
+    let lastProgressMessage = '';
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let maxTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const timer = setTimeout(() => {
+    const clearTimers = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (maxTimer) {
+        clearTimeout(maxTimer);
+        maxTimer = null;
+      }
+    };
+
+    const failTimeout = () => {
       if (settled) return;
       settled = true;
+      clearTimers();
+      rl.close();
       child.kill('SIGTERM');
-      reject(new SubmissionError('transient', '插件辅助进程执行超时。'));
-    }, timeoutMs);
+      const forceKill = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
+      }, 3_000);
+      forceKill.unref();
+      const detail = lastProgressMessage ? `（停留在：${lastProgressMessage}）` : '';
+      reject(new SubmissionError('transient', `插件辅助进程执行超时${detail}。`));
+    };
 
-    const rl = createInterface({ input: child.stderr });
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(failTimeout, idleTimeoutMs);
+    };
+
+    resetIdleTimer();
+    maxTimer = setTimeout(failTimeout, maxTimeoutMs);
+
     rl.on('line', (line) => {
-      if (line.startsWith('PROGRESS:') && onProgress) {
+      if (line.startsWith('PROGRESS:')) {
         try {
           const parsed = JSON.parse(line.slice('PROGRESS:'.length)) as { percent?: unknown; message?: unknown };
           if (typeof parsed.percent === 'number' && typeof parsed.message === 'string') {
-            onProgress(parsed.percent, parsed.message);
+            lastProgressMessage = parsed.message;
+            resetIdleTimer();
+            onProgress?.(parsed.percent, parsed.message);
           }
         } catch {
           /* Ignore malformed progress lines. */
@@ -91,7 +144,7 @@ function invokeHelper(
     child.on('error', (error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimers();
       rl.close();
       reject(error);
     });
@@ -99,7 +152,7 @@ function invokeHelper(
     child.on('close', () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimers();
       rl.close();
       const raw = Buffer.concat(stdoutChunks).toString('utf8').trim();
       if (!raw) {
@@ -274,7 +327,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
               },
             },
             progress,
-            undefined,
+            UPLOAD_HELPER_TIMEOUT,
             options.testCaFile,
           );
           if (!res.ok || !res.report) unwrapHelperError(res);
