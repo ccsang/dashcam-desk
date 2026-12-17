@@ -27,6 +27,7 @@ function object(value: unknown): Record<string, unknown> {
 export type ReportListFilter = '' | '0';
 export const PENDING_LOOKUP_MAX_ROWS = 30;
 const PAGE_SIZE = 10;
+const LIST_PAGE_CONCURRENCY = 4;
 const PENDING_LOOKUP_MAX_PAGES = Math.ceil(PENDING_LOOKUP_MAX_ROWS / PAGE_SIZE);
 
 type PendingProbeResult =
@@ -584,15 +585,80 @@ async function readRemoteReports(
 ) {
   const rows: Record<string, unknown>[] = [];
   const seen = new Set<string>();
-  let expectedTotal: number | undefined;
-  for (let page = 1; ; page++) {
-    const { rawRows, total } = await queryReportListPage(
+  const first = await queryReportListPage(client, 1, status, undefined);
+  const expectedTotal = first.total;
+  appendPageRows(first.rawRows, seen, rows);
+  onProgress?.(seen.size, expectedTotal);
+  if (seen.size > expectedTotal)
+    throw new SubmissionError('failed', '举报列表数量不一致，请重新同步。');
+  if (seen.size === expectedTotal) return rows;
+  if (!first.rawRows.length)
+    throw new SubmissionError('failed', '举报列表分页不完整，暂不关联单号。');
+
+  // Verify page 2 sequentially before fanning out so broken/repeating pagination fails fast on call 2.
+  const second = await queryReportListPage(client, 2, status, expectedTotal);
+  appendPageRows(second.rawRows, seen, rows);
+  onProgress?.(seen.size, expectedTotal);
+  if (seen.size > expectedTotal)
+    throw new SubmissionError('failed', '举报列表数量不一致，请重新同步。');
+  if (seen.size === expectedTotal) return rows;
+  if (!second.rawRows.length)
+    throw new SubmissionError('failed', '举报列表分页不完整，暂不关联单号。');
+
+  const pageSize = first.rawRows.length || PAGE_SIZE;
+  const plannedPages = Math.max(3, Math.ceil(expectedTotal / pageSize));
+  const pageBuckets = new Map<number, Record<string, unknown>[]>();
+  let nextPage = 3;
+  let aborted = false;
+  let firstError: unknown = null;
+
+  const workerCount = Math.min(LIST_PAGE_CONCURRENCY, plannedPages - 2);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (!aborted) {
+      const page = nextPage++;
+      if (page > plannedPages) return;
+      try {
+        const { rawRows } = await queryReportListPage(
+          client,
+          page,
+          status,
+          expectedTotal,
+        );
+        if (aborted) return;
+        const bucket: Record<string, unknown>[] = [];
+        appendPageRows(rawRows, seen, bucket);
+        pageBuckets.set(page, bucket);
+        onProgress?.(seen.size, expectedTotal);
+        if (seen.size > expectedTotal) {
+          throw new SubmissionError('failed', '举报列表数量不一致，请重新同步。');
+        }
+        if (!rawRows.length && seen.size < expectedTotal) {
+          throw new SubmissionError('failed', '举报列表分页不完整，暂不关联单号。');
+        }
+      } catch (error) {
+        if (!aborted) {
+          aborted = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (firstError !== null) throw firstError;
+
+  for (let page = 3; page <= plannedPages; page++) {
+    const bucket = pageBuckets.get(page);
+    if (bucket) rows.push(...bucket);
+  }
+
+  for (let page = plannedPages + 1; seen.size < expectedTotal; page++) {
+    const { rawRows } = await queryReportListPage(
       client,
       page,
       status,
       expectedTotal,
     );
-    expectedTotal = total;
     appendPageRows(rawRows, seen, rows);
     onProgress?.(seen.size, expectedTotal);
     if (seen.size > expectedTotal)
