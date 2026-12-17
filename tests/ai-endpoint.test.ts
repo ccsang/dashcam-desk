@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import type { PluginContext, PluginListItem } from '../lib/plugins/contracts.ts';
-import { resolveSignalChain } from '../lib/plugins/signal-chain.ts';
+import { resolveSignalChain, summarizeSignalChain } from '../lib/plugins/signal-chain.ts';
 import { judgeCloudEvidence } from '../lib/recognition/cloud-judgment.ts';
 import {
   buildOpenAiChatCompletionsUrl,
@@ -355,4 +355,24 @@ void test('resolveSignalChain resolves primary plugin, backups, pending Key, and
     ],
   );
   assert.equal(chain[3].configurableTarget?.id, 'builtin.geo.amap');
+  assert.deepEqual(
+    chain.map((node) => [node.pedalModel, node.signalRole, node.pedalTone]),
+    [
+      ['01', 'SOURCE', 'titanium'],
+      ['02', 'ANCHOR', 'amber'],
+      ['03', 'PLATE OCR', 'emerald'],
+      ['04', 'GEOCODE', 'cobalt'],
+      ['05', 'AI ASSIST', 'violet'],
+      ['06', 'EXPORT', 'crimson'],
+    ],
+  );
+  assert.deepEqual(summarizeSignalChain(chain), {
+    total: 6,
+    activeCount: 4,
+    pendingCount: 1,
+    bypassCount: 1,
+    errorCount: 0,
+    totalBackups: 3,
+    health: 'attention',
+  });
 });

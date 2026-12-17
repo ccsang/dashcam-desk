@@ -8,10 +8,10 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dial
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Switch } from './ui/switch';
 import { PluginSignalChain } from './plugin-signal-chain';
-import { AI_ENDPOINT_PRESETS, detectAiPreset, PluginKeyGuide } from './plugin-key-guide';
+import { PluginSettingsForm } from './plugin-settings-form';
 import { formatVideoLimitMb } from '@/lib/export/upload-budget';
 import type { SignalChainNodeState } from '@/lib/plugins/signal-chain';
-import type { DesktopExtensionPoint, PluginConfig, PluginHealth, PluginListItem, PluginPackagePreview } from '@/lib/plugins/contracts';
+import type { DesktopExtensionPoint, PluginListItem, PluginPackagePreview } from '@/lib/plugins/contracts';
 import type { CatalogPackageItem, CatalogQueryResult } from '@/lib/plugins/catalog';
 import { resolveLicenseApplyUrl } from '@/lib/plugins/license-url';
 import type { PluginSourceRecord } from '@/lib/plugins/store';
@@ -84,99 +84,20 @@ function Permissions({entry}: {entry: PluginPackagePreview}) {
   </dl>;
 }
 
-function PluginSettings({entry, save, disabled}: {
-  entry: PluginListItem; save: (change: unknown) => Promise<void>; disabled: boolean;
+export function PluginMarket({
+  onChange,
+  initialCategory = '全部',
+  initialSource = 'all',
+  onOpenPedalboard,
+}: {
+  onChange?: (state: PluginMarketState) => void;
+  initialCategory?: string;
+  initialSource?: 'all' | 'builtin' | 'local' | 'catalog';
+  onOpenPedalboard?: () => void;
 }) {
-  const [config, setConfig] = React.useState<PluginConfig>(entry.config);
-  const [secrets, setSecrets] = React.useState<Record<string, string>>({});
-  const [health, setHealth] = React.useState<PluginHealth>();
-  const [testing, setTesting] = React.useState(false);
-  const fields = Object.entries(entry.manifest.configSchema.properties);
-  const enteredSecrets = Object.fromEntries(Object.entries(secrets).filter(([, value]) => value.trim()));
-  const hasConfig = fields.length > 0 || entry.permissions.secretSlots.length > 0;
-  const isAiPlugin = entry.id === 'builtin.judgment.gemini';
-  const isAmapPlugin = entry.id === 'builtin.geo.amap';
-  const activeAiPreset = isAiPlugin ? detectAiPreset(config.protocol, config.baseUrl) : undefined;
-  const update = (key: string, value: PluginConfig[string]) => setConfig(previous => ({...previous, [key]: value}));
-  async function test() {
-    setTesting(true);
-    try {setHealth((await pluginRequest<{health: PluginHealth}>(`/${entry.id}/test`, 'POST', {config, secrets: enteredSecrets})).health);}
-    catch (error) {setHealth({ok: false, message: error instanceof Error ? error.message : '可用性检查失败。'});}
-    finally {setTesting(false);}
-  }
-  return <form className="space-y-3" onSubmit={event => {
-    event.preventDefault();
-    void save({config, secrets: enteredSecrets, configRevision: entry.configRevision});
-  }}>
-    {isAiPlugin && <div className="flex flex-wrap items-center gap-2">
-      <label className="flex items-center gap-2 text-sm">
-        <span className="shrink-0">服务商预设</span>
-        <Select
-          value={activeAiPreset?.id ?? 'gemini'}
-          items={AI_ENDPOINT_PRESETS.map(preset => ({value: preset.id, label: preset.label}))}
-          onValueChange={presetId => {
-            const picked = AI_ENDPOINT_PRESETS.find(item => item.id === presetId);
-            if (!picked) return;
-            setConfig(previous => ({
-              ...previous,
-              protocol: picked.protocol,
-              baseUrl: picked.baseUrl,
-              model: picked.defaultModel,
-            }));
-          }}
-        >
-          <SelectTrigger className="h-8 min-w-52" aria-label="AI 服务商预设"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {AI_ENDPOINT_PRESETS.map(preset => (
-              <SelectItem key={preset.id} value={preset.id}>{preset.label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </label>
-    </div>}
-    {hasConfig && <div className="grid gap-3 sm:grid-cols-2">
-      {entry.permissions.secretSlots.map(slot => <label key={slot.key} className="grid gap-1 text-sm">
-        <span>{slot.label}</span>
-        <Input type="password" autoComplete="new-password" value={secrets[slot.key] ?? ''} maxLength={512}
-          placeholder={entry.configuredSecrets.includes(slot.key) ? '已配置' : (activeAiPreset?.id === 'ollama' ? '本地免 Key（可留空）' : '未配置')}
-          onChange={event => setSecrets(previous => ({...previous, [slot.key]: event.target.value}))} />
-      </label>)}
-      {fields.map(([key, field]) => field.type === 'boolean' ? <label key={key} className="flex items-center gap-2 self-center text-sm">
-        <input type="checkbox" checked={config[key] === true} onChange={event => update(key, event.target.checked)} />{field.title}
-      </label> : <label key={key} className="grid gap-1 text-sm">
-        <span>{field.title}</span>
-        {field.enum ? <select className="h-8 rounded-md border bg-background px-2" value={String(config[key] ?? '')} onChange={event => {
-            const next = field.enum!.find(value => String(value) === event.target.value);
-            if (next !== undefined) update(key, next);
-          }}><option value="" disabled>请选择</option>{field.enum.map(value => <option key={String(value)} value={String(value)}>{String(value)}</option>)}</select> :
-          <Input type={field.type === 'string' ? 'text' : 'number'} value={String(config[key] ?? '')} min={field.minimum} max={field.maximum}
-            step={field.type === 'integer' ? 1 : 'any'} maxLength={field.maxLength} pattern={field.pattern} minLength={field.minLength}
-            placeholder={isAiPlugin && key === 'baseUrl' ? (config.protocol === 'openai-compatible' ? 'https://api.openai.com/v1' : '留空即默认 Google 官方接口') : undefined}
-            onChange={event => update(key, field.type === 'string' ? event.target.value : event.target.value === '' ? '' : Number(event.target.value))} />}
-      </label>)}
-    </div>}
-    {(isAmapPlugin || isAiPlugin) && (
-      <PluginKeyGuide
-        kind={isAmapPlugin ? 'amap' : 'ai'}
-        preset={activeAiPreset}
-        defaultOpen={entry.status === 'pending'}
-      />
-    )}
-    <div className="flex flex-wrap items-center gap-2">
-      {hasConfig && <Button size="sm" type="submit" disabled={disabled || testing}>保存</Button>}
-      <Button size="sm" type="button" variant="outline" aria-disabled={disabled || testing}
-        onMouseDown={event => event.preventDefault()} onClick={() => {if (!disabled && !testing) void test();}}>
-        {testing ? '正在测试…' : '测试可用性'}
-      </Button>
-      {health && <output aria-live="polite" className={health.ok ? 'text-sm text-muted-foreground' : 'text-sm text-destructive'}>{health.message}</output>}
-    </div>
-  </form>;
-}
-
-export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) => void}) {
   const [data, setData] = React.useState<PluginMarketState>();
-  const [category, setCategory] = React.useState('全部');
-  const [source, setSource] = React.useState<'all' | 'builtin' | 'local' | 'catalog'>('all');
+  const [category, setCategory] = React.useState(initialCategory);
+  const [source, setSource] = React.useState<'all' | 'builtin' | 'local' | 'catalog'>(initialSource);
   const [query, setQuery] = React.useState('');
   const [expanded, setExpanded] = React.useState<string | null>(null);
   const [closingId, setClosingId] = React.useState<string | null>(null);
@@ -458,6 +379,7 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
         setQuery('');
       }}
       onReplaceNode={(node, targetId) => void replaceSignalNode(node, targetId)}
+      onOpenPedalboard={onOpenPedalboard}
     />}
     <div className="mygo-plugin-toolbar">
       <div className="mygo-filter-group" aria-label="插件来源">
@@ -672,7 +594,7 @@ export function PluginMarket({onChange}: {onChange?: (state: PluginMarketState) 
                       onChange={event => void mutate(`/${entry.id}/state`, 'PUT', {contentHash: event.target.value})}>
                       {entry.versions.map(version => <option key={version.contentHash} value={version.contentHash}>{version.version}</option>)}
                     </select></label>}
-                  <PluginSettings key={`${entry.contentHash}:${entry.configRevision}`} entry={entry} disabled={busy}
+                  <PluginSettingsForm key={`${entry.contentHash}:${entry.configRevision}`} entry={entry} disabled={busy}
                     save={async change => {await mutate(`/${entry.id}/state`, 'PUT', change);}} />
                   {entry.manifest.access === 'licensed' && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span>{entry.license?.activated ? `授权码 ${entry.license.codePrefix ?? '已激活'}` : '未激活授权'}</span>

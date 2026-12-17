@@ -8,6 +8,7 @@ import {
   Check,
   Crosshair,
   MapPin,
+  Maximize2,
   ScanText,
   Send,
   Settings2,
@@ -53,6 +54,7 @@ export interface PluginSignalChainProps {
   onConfigurePlugin: (plugin: PluginListItem, category: string) => void;
   onBrowseCatalog: (category: string) => void;
   onReplaceNode: (node: SignalChainNodeState, targetPluginId: string | null) => void;
+  onOpenPedalboard?: () => void;
 }
 
 export function PluginSignalChain({
@@ -64,6 +66,7 @@ export function PluginSignalChain({
   onConfigurePlugin,
   onBrowseCatalog,
   onReplaceNode,
+  onOpenPedalboard,
 }: PluginSignalChainProps) {
   const nodes = React.useMemo(
     () => resolveSignalChain(plugins, defaults),
@@ -250,6 +253,19 @@ export function PluginSignalChain({
           })}
         </ol>
         <span className="mygo-signal-terminal" aria-hidden="true">OUT</span>
+        {onOpenPedalboard ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="h-7 shrink-0 gap-1 px-2 text-xs"
+            title="打开全屏吉他效果器链路工作台"
+            onClick={onOpenPedalboard}
+          >
+            <Maximize2 className="size-3" aria-hidden="true" />
+            <span>全屏链路</span>
+          </Button>
+        ) : null}
       </div>
     </section>
   );

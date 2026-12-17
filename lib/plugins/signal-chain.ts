@@ -6,6 +6,7 @@ import type {
 
 export type SignalChainSelectionMode = 'multi' | 'single' | 'priority';
 export type SignalChainLed = 'active' | 'pending' | 'bypass' | 'error';
+export type PedalTone = 'titanium' | 'amber' | 'emerald' | 'cobalt' | 'violet' | 'crimson';
 
 export interface SignalChainSlotSpec {
   index: string;
@@ -14,6 +15,20 @@ export interface SignalChainSlotSpec {
   title: string;
   mode: SignalChainSelectionMode;
   optional: boolean;
+  pedalModel: string;
+  signalRole: string;
+  pedalTone: PedalTone;
+  description: string;
+}
+
+export interface SignalChainSummary {
+  total: number;
+  activeCount: number;
+  pendingCount: number;
+  bypassCount: number;
+  errorCount: number;
+  totalBackups: number;
+  health: 'healthy' | 'attention' | 'error';
 }
 
 export interface SignalChainNodeState extends SignalChainSlotSpec {
@@ -39,6 +54,10 @@ export const SIGNAL_CHAIN_SLOTS: readonly SignalChainSlotSpec[] = [
     title: '素材设备',
     mode: 'multi',
     optional: false,
+    pedalModel: '01',
+    signalRole: 'SOURCE',
+    pedalTone: 'titanium',
+    description: '只读解析记录仪目录结构、文件名时间戳与每日 GPS 轨迹',
   },
   {
     index: '02',
@@ -47,6 +66,10 @@ export const SIGNAL_CHAIN_SLOTS: readonly SignalChainSlotSpec[] = [
     title: '事件锚点',
     mode: 'single',
     optional: false,
+    pedalModel: '02',
+    signalRole: 'ANCHOR',
+    pedalTone: 'amber',
+    description: '决定由抓拍照片、加锁紧急视频还是全部视频切出待研判案件',
   },
   {
     index: '03',
@@ -55,6 +78,10 @@ export const SIGNAL_CHAIN_SLOTS: readonly SignalChainSlotSpec[] = [
     title: '车牌识别',
     mode: 'priority',
     optional: true,
+    pedalModel: '03',
+    signalRole: 'PLATE OCR',
+    pedalTone: 'emerald',
+    description: '按优先级级联执行多引擎车牌识别，可随时直通跳过改为纯手动',
   },
   {
     index: '04',
@@ -63,6 +90,10 @@ export const SIGNAL_CHAIN_SLOTS: readonly SignalChainSlotSpec[] = [
     title: '地点解析',
     mode: 'priority',
     optional: true,
+    pedalModel: '04',
+    signalRole: 'GEOCODE',
+    pedalTone: 'cobalt',
+    description: '基于 GPS 轨迹逆地理编码并检索周边道路与交叉路口名称',
   },
   {
     index: '05',
@@ -71,6 +102,10 @@ export const SIGNAL_CHAIN_SLOTS: readonly SignalChainSlotSpec[] = [
     title: 'AI 研判',
     mode: 'single',
     optional: true,
+    pedalModel: '05',
+    signalRole: 'AI ASSIST',
+    pedalTone: 'violet',
+    description: '按需点击触发的视觉违法行为辅助分析，支持 Gemini 与 OpenAI 兼容网关',
   },
   {
     index: '06',
@@ -79,8 +114,37 @@ export const SIGNAL_CHAIN_SLOTS: readonly SignalChainSlotSpec[] = [
     title: '导出提交',
     mode: 'single',
     optional: false,
+    pedalModel: '06',
+    signalRole: 'EXPORT',
+    pedalTone: 'crimson',
+    description: '控制导出视频体积/帧率/坐标系规格，并联动已激活的自动提交渠道',
   },
 ] as const;
+
+export function summarizeSignalChain(nodes: readonly SignalChainNodeState[]): SignalChainSummary {
+  let activeCount = 0;
+  let pendingCount = 0;
+  let bypassCount = 0;
+  let errorCount = 0;
+  let totalBackups = 0;
+  for (const node of nodes) {
+    if (node.led === 'active') activeCount++;
+    else if (node.led === 'pending') pendingCount++;
+    else if (node.led === 'bypass') bypassCount++;
+    else if (node.led === 'error') errorCount++;
+    totalBackups += node.backupCount;
+  }
+  const health = errorCount > 0 ? 'error' : pendingCount > 0 ? 'attention' : 'healthy';
+  return {
+    total: nodes.length,
+    activeCount,
+    pendingCount,
+    bypassCount,
+    errorCount,
+    totalBackups,
+    health,
+  };
+}
 
 function isRunnableStatus(status: PluginStatus): boolean {
   return status === 'active' || status === 'draining';

@@ -1,6 +1,6 @@
 'use client';
 import {evidenceAnalysisKey,selectedAnalysisIssue,confirmedAnalysisPlate} from '../lib/review/evidence-analysis';
-import { Upload, ChartNoAxesColumn, FolderKanban, Blocks, ListTodo } from 'lucide-react';
+import { Upload, ChartNoAxesColumn, FolderKanban, Blocks, Cable, ListTodo } from 'lucide-react';
 import type { StatisticsFilter } from '../lib/statistics/model';
 import { shanghaiMonth } from '../lib/statistics/model';
 import {SubmissionProvider,SubmissionTasks,useAutomaticSubmissions} from './automatic-submissions';
@@ -45,6 +45,7 @@ import { LocationReferencePicker } from './location-reference-picker';
 import { LocationSearch } from './location-search';
 import { AmapSettings } from './amap-settings';
 import { PluginMarket, type PluginMarketState } from './plugin-market';
+import { PluginPedalboardPage } from './plugin-pedalboard-page';
 import type { PluginRef } from '../lib/plugins/contracts';
 import { TaskFeedback } from './task-feedback';
 import { useVideoFrameReady } from '../hooks/use-video-frame-ready';
@@ -595,8 +596,21 @@ function DashboardContent() {
     }
   }, [evidencePreview, reviewVisit]);
   const [desktopView, setDesktopView] = React.useState<
-    'materials' | 'exports' | 'settings' | 'submissions' | 'statistics' | 'plugins'
-  >('exports');
+    'materials' | 'exports' | 'settings' | 'submissions' | 'statistics' | 'plugins' | 'chain'
+  >(() => {
+    if (typeof window !== 'undefined') {
+      const view = new URLSearchParams(window.location.search).get('view');
+      if (view === 'chain' || view === 'plugins' || view === 'statistics' || view === 'settings') {
+        return view;
+      }
+    }
+    return 'exports';
+  });
+  const [pluginMarketSeed, setPluginMarketSeed] = React.useState<{
+    key: number;
+    category?: string;
+    source?: 'all' | 'builtin' | 'local' | 'catalog';
+  }>({ key: 0 });
   const { containerRef: navContainerRef, indicatorRef: navIndicatorRef } =
     useSlidingIndicator<HTMLElement>({
       enabled: !selectedEvent,
@@ -3077,7 +3091,7 @@ function DashboardContent() {
     setTasksCaseQuery(plate);
     setTasksOpen(true);
   };
-  const goToMyGoView = async (view: 'exports' | 'plugins' | 'settings' | 'statistics') => {
+  const goToMyGoView = async (view: 'exports' | 'chain' | 'plugins' | 'settings' | 'statistics') => {
     if (selectedMatch && !(await closeReview())) return;
     if (view === 'exports' && historyDetailOpen) {
       setTaskDetail(null);
@@ -3101,6 +3115,8 @@ function DashboardContent() {
         <nav aria-label="主导航" className="mygo-primary-nav">
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'exports' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('exports')}><FolderKanban /><span>案件库</span></Button>
+          <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'chain' ? 'page' : undefined}
+            disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('chain')}><Cable /><span>插件链路</span></Button>
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'plugins' ? 'page' : undefined}
             disabled={caseNavigationDisabled} onClick={() => void goToMyGoView('plugins')}><Blocks /><span>插件</span></Button>
           <Button variant="ghost" size="sm" aria-current={!selectedMatch && desktopView === 'statistics' ? 'page' : undefined}
@@ -3187,6 +3203,9 @@ function DashboardContent() {
               <Button variant="ghost" aria-current={desktopView === 'submissions' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView==='submissions'?'nav-item-active':''}`} onClick={()=>setDesktopView('submissions')}>
                 <Upload />任务中心
               </Button>
+              <Button variant="ghost" aria-current={desktopView === 'chain' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView==='chain'?'nav-item-active':''}`} onClick={()=>setDesktopView('chain')}>
+                <Cable />插件链路
+              </Button>
               <Button variant="ghost" aria-current={desktopView === 'statistics' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView === 'statistics' ? 'nav-item-active statistics-nav-active' : ''}`} onClick={() => setDesktopView('statistics')}><ChartNoAxesColumn />举报统计</Button>
               <Button
                 variant="ghost"
@@ -3204,7 +3223,7 @@ function DashboardContent() {
             className={`desk-content min-h-0 min-w-0 p-4 lg:p-5 ${desktopView === 'exports' ? 'flex flex-col overflow-hidden [&>div]:shrink-0' : desktopView==='submissions' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}
           >
             <div
-              className={`${(desktopView === 'exports' && (historyDetailOpen || mygo)) || desktopView === 'statistics' || desktopView === 'plugins' ? 'hidden' : 'flex'} mb-4 items-center justify-between gap-4`}
+              className={`${(desktopView === 'exports' && (historyDetailOpen || mygo)) || desktopView === 'statistics' || desktopView === 'plugins' || desktopView === 'chain' ? 'hidden' : 'flex'} mb-4 items-center justify-between gap-4`}
             >
               <div>
                 <h1 className="text-xl font-semibold tracking-tight">
@@ -3541,7 +3560,29 @@ function DashboardContent() {
               </DialogContent>
             </Dialog>
             {desktopView==='submissions' ? <><BackgroundExportTasks onOpen={openExportTask}/><SubmissionTasks/></> : null}
-            {desktopView === 'plugins' ? <PluginMarket onChange={setMarketState} /> : null}
+            {desktopView === 'chain' ? (
+              <PluginPedalboardPage
+                initialState={marketState}
+                onChange={setMarketState}
+                onOpenMarket={(options) => {
+                  setPluginMarketSeed((prev) => ({
+                    key: prev.key + 1,
+                    category: options?.category ?? '全部',
+                    source: options?.source ?? 'all',
+                  }));
+                  setDesktopView('plugins');
+                }}
+              />
+            ) : null}
+            {desktopView === 'plugins' ? (
+              <PluginMarket
+                key={pluginMarketSeed.key}
+                initialCategory={pluginMarketSeed.category}
+                initialSource={pluginMarketSeed.source}
+                onChange={setMarketState}
+                onOpenPedalboard={() => setDesktopView('chain')}
+              />
+            ) : null}
             {desktopView === 'statistics' ? <React.Suspense fallback={<output className="text-sm text-muted-foreground">载入统计…</output>}><StatisticsPage animateTabs={mygo} selection={statisticsSelection} onSelectionChange={setStatisticsSelection} onFilter={filter => { featureUsed('statistics','drill_down','desktop',{source:'statistics'}); setStatisticsFilter(filter); setLibraryMount(n => n + 1); setDesktopView('exports'); }} /></React.Suspense> : null}
             <section hidden={desktopView !== 'settings'} className="mx-auto w-full max-w-5xl py-2">
               <div className="grid items-start gap-5 lg:grid-cols-2">
