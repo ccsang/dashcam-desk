@@ -12,7 +12,7 @@ export interface GpsReview {
   manualSelection?: boolean;
 }
 export interface GpsCandidate { gps: GeoPoint; source: string }
-export interface EvidenceGpsSamples { daily: GeoPoint | null; embedded: GeoPoint | null }
+export interface EvidenceGpsSamples { daily: GeoPoint | null; embedded: GeoPoint | null; watermark?: GeoPoint | null }
 
 export function evidenceGpsTime(video: VideoTimeline & { durationSeconds: number }, offsetSeconds: number) {
   if (!Number.isFinite(video.durationSeconds) || !Number.isFinite(offsetSeconds) ||
@@ -35,7 +35,7 @@ export function activeEvidenceGpsFrame(
 export function canResampleEvidenceGps(gps: GpsReview) {
   return !gps.confirmed && !gps.manualSelection && (gps.source === 'manual'
     ? !gps.latitude && !gps.longitude
-    : ['exif', 'gps-dat', 'video-tag', 'video-track', 'source-gps', 'frame-gps-unavailable'].includes(gps.source));
+    : ['exif', 'gps-dat', 'video-tag', 'video-track', 'source-gps', 'watermark', 'frame-gps-unavailable'].includes(gps.source));
 }
 
 export function reviewEvidenceGps(previous: GpsReview, samples: EvidenceGpsSamples | null): GpsReview {
@@ -43,6 +43,7 @@ export function reviewEvidenceGps(previous: GpsReview, samples: EvidenceGpsSampl
   if (samples?.embedded && (previous.source === 'video-track' || !samples.daily))
     return initialGpsReview(undefined, samples.embedded, 'video-track');
   if (samples?.daily) return initialGpsReview(undefined, samples.daily, 'gps-dat');
+  if (samples?.watermark) return initialGpsReview(undefined, samples.watermark, 'watermark');
   return { latitude: '', longitude: '', sourceCoordinateSystem: 'WGS-84',
     source: 'frame-gps-unavailable', confirmed: false };
 }
@@ -51,6 +52,7 @@ export function evidenceGpsCandidates(samples: EvidenceGpsSamples | null): GpsCa
   return [
     ...(samples?.daily ? [{ gps: samples.daily, source: 'GPS 日轨迹插值' }] : []),
     ...(samples?.embedded ? [{ gps: samples.embedded, source: '视频 GPS 轨迹插值' }] : []),
+    ...(samples?.watermark ? [{ gps: samples.watermark, source: '画面水印坐标' }] : []),
   ];
 }
 

@@ -2320,17 +2320,31 @@ function DashboardContent() {
         const current=()=>!controller.signal.aborted && reviewContext.current?.eventId===context.eventId && reviewContext.current?.generation===context.generation;
         try {
           const source=selectedEvent.match.video;
+          const reviewedGpsNow = resolveReviewedGps(gpsReview);
           const response=await measuredFetch('/api/local/analyze-event',{method:'POST',headers:{'content-type':'application/json'},signal:controller.signal,
             body:JSON.stringify({photoId:selectedEvent.photo.id,videoId:source.id,eventTime:reviewedEventTimeRef.current,eventOffsetSeconds:selectedEvent.match.eventOffsetSeconds,
-              videoDurationSeconds:source.durationSeconds,gps:desktopLocation ? undefined : resolveReviewedGps(gpsReview)??undefined,metadataOnly:true,enableAi:false,
+              videoDurationSeconds:source.durationSeconds,gps:desktopLocation ? undefined : reviewedGpsNow??undefined,detectWatermarkGps:!reviewedGpsNow,metadataOnly:true,enableAi:false,
               usage:usageIdentity(selectedEvent.id)})},selectedEvent.id,'analysis',{operation:'context'});
           const value:unknown=await response.json().catch(()=>null);
           if(!response.ok||!isRecord(value)||!isRecord(value.eventTime))throw Error(getApiError(value,'地点读取失败。'));
           if(!current())return;
           const next=value as unknown as EventAnalysisResult;
+          if (next.detectedGps && !reviewedGpsNow) {
+            setGpsReview((prev) =>
+              resolveReviewedGps(prev)
+                ? prev
+                : {
+                    latitude: String(next.detectedGps!.latitude),
+                    longitude: String(next.detectedGps!.longitude),
+                    sourceCoordinateSystem: 'WGS-84',
+                    source: 'watermark',
+                    confirmed: false,
+                  },
+            );
+          }
           // Desktop addresses come from the review's coordinate-keyed lookup. Context may finish after a frame or coordinate edit.
-          setAnalysis(previous=>previous ? {...previous,location:desktopLocation ? previous.location : next.location,direction:next.direction} : next);
-          const suggestions = desktopLocation ? { direction: next.direction.value } : {
+          setAnalysis(previous=>previous ? {...previous,location:desktopLocation && !next.detectedGps ? previous.location : next.location,direction:next.direction} : next);
+          const suggestions = desktopLocation && !next.detectedGps ? { direction: next.direction.value } : {
             province: next.location.province, city: next.location.city, district: next.location.district,
             road: next.location.road, nearbyIntersection: next.location.nearbyIntersection, direction: next.direction.value,
           };
@@ -2383,6 +2397,57 @@ function DashboardContent() {
     },
     [selectedEvent,switchingReview,staleReview,evidenceFrames,relatedVideos,caseFields.plate,gpsReview,desktopLocation],
   );
+
+  const locationDetailsRef = React.useRef<HTMLDetailsElement | null>(null);
+  const adminDetailsRef = React.useRef<HTMLDetailsElement | null>(null);
+  const timeDetailsRef = React.useRef<HTMLDetailsElement | null>(null);
+  const autoOpenedContextRef = React.useRef({ eventKey: '', location: false, admin: false, time: false });
+  const locationNeedsInput = Boolean(
+    selectedEvent &&
+    !locationBusy &&
+    !isReadingContext &&
+    (!caseFields.road.trim() ||
+      !caseFields.direction.trim() ||
+      !caseFields.province.trim() ||
+      !caseFields.city.trim() ||
+      !caseFields.district.trim() ||
+      (shownLocation?.roadAmbiguous && !dirtyFields.road) ||
+      locationQuery === 'null' ||
+      readiness.some((issue) => issue.id === 'case-road' || issue.id === 'review-location')),
+  );
+  const adminAreaNeedsInput = Boolean(
+    selectedEvent &&
+    !locationBusy &&
+    !isReadingContext &&
+    (!caseFields.province.trim() || !caseFields.city.trim() || !caseFields.district.trim()),
+  );
+  const timeNeedsInput = Boolean(
+    selectedEvent &&
+    (readiness.some((issue) => issue.id === 'reviewed-event-time') ||
+      !Number.isFinite(Date.parse(reviewedEventTime))),
+  );
+  React.useEffect(() => {
+    const eventKey = selectedEvent?.id ?? '';
+    if (autoOpenedContextRef.current.eventKey !== eventKey) {
+      autoOpenedContextRef.current = { eventKey, location: false, admin: false, time: false };
+      if (locationDetailsRef.current) locationDetailsRef.current.open = false;
+      if (adminDetailsRef.current) adminDetailsRef.current.open = false;
+      if (timeDetailsRef.current) timeDetailsRef.current.open = false;
+    }
+    if (!eventKey) return;
+    if (locationNeedsInput && !autoOpenedContextRef.current.location && locationDetailsRef.current) {
+      locationDetailsRef.current.open = true;
+      autoOpenedContextRef.current.location = true;
+    }
+    if (adminAreaNeedsInput && !autoOpenedContextRef.current.admin && adminDetailsRef.current) {
+      adminDetailsRef.current.open = true;
+      autoOpenedContextRef.current.admin = true;
+    }
+    if (timeNeedsInput && !autoOpenedContextRef.current.time && timeDetailsRef.current) {
+      timeDetailsRef.current.open = true;
+      autoOpenedContextRef.current.time = true;
+    }
+  }, [selectedEvent?.id, reviewGroup, locationNeedsInput, adminAreaNeedsInput, timeNeedsInput]);
 
   React.useEffect(()=>()=>{contextAbortController.current?.abort();},[selectedEvent?.id]);
 
@@ -4172,7 +4237,7 @@ function DashboardContent() {
                         onCoordinates={selectGps} />
                     </div> : null}
                     {features.catalog && referenceInput}
-                    <details>
+                    <details ref={locationDetailsRef}>
                       <summary className="cursor-pointer py-1 text-sm text-primary">修改位置</summary>
                       <div className="mt-2 space-y-2">
                         <div className="grid grid-cols-[minmax(0,1fr)_88px] gap-2">
@@ -4200,7 +4265,7 @@ function DashboardContent() {
                             onReference={text => setCaseField('nearbyIntersection', text, true)}
                             onCoordinates={selectGps} />
                         </details> : null}
-                        <details>
+                        <details ref={adminDetailsRef}>
                           <summary className="cursor-pointer text-xs text-muted-foreground">
                             坐标与行政区
                           </summary>
@@ -4262,7 +4327,7 @@ function DashboardContent() {
                           <div className="grid gap-1">
                             <output className="font-medium">{selectedEvidenceTiming ? formatEventTime(selectedEvidenceTiming.eventTime) : '选定前、中、后三张截图后确定'}</output>
                           </div>
-                          <details>
+                          <details ref={timeDetailsRef}>
                             <summary className="cursor-pointer text-xs text-primary">调整匹配时间</summary>
                           <label className="mt-2 grid gap-1 text-xs" htmlFor="reviewed-event-time">
                             素材匹配时间

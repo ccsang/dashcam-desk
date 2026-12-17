@@ -7,6 +7,11 @@ import { legacyJudgment } from '../plugins/legacy.ts';
 import type { LegacyOcr } from '../plugins/plate-script.ts';
 import type { JudgmentAdapter, PluginRef, SourceDevice } from '../plugins/contracts.ts';
 import { recorderGpsTrack } from '../media/event-gps.ts';
+import {
+  extractWatermarkGpsFromObservations,
+  readWatermarkGpsFromImage,
+  readWatermarkGpsFromVideoFrame,
+} from '../media/watermark-gps.ts';
 import {plateRangeSamples,type PlateCoverage} from './plate-range.ts';
 import {trackTarget} from './target-track.ts';
 import {resolvePlateConsensus,type PlateConsensus} from './plate-consensus.ts';
@@ -52,6 +57,7 @@ export interface EventAnalysisInput {
   eventOffsetSeconds: number;
   videoDurationSeconds: number;
   gps?: GeoPoint;
+  detectWatermarkGps?: boolean;
   targetPlate?: string;
   enableAi: boolean;
   sourceRoot?: string;
@@ -62,7 +68,7 @@ export interface EventAnalysisInput {
   aiMediaMode?: 'frames'|'proxy';
 }
 
-interface VisionObservation {
+export interface VisionObservation {
   detectionConfidence?: number;
   recognitionPass?: 'full-region' | 'target-rectangle';
   text: string;
@@ -126,6 +132,12 @@ export interface EventAnalysisResult {
     value: string;
     confidence: number;
     source: 'overlay-ocr' | 'media-timestamp';
+  };
+  detectedGps?: {
+    latitude: number;
+    longitude: number;
+    source: 'overlay-ocr';
+    coordinateSystem: 'WGS-84';
   };
   location: GeocodedLocationFields & {
     province:string;city:string;
@@ -468,11 +480,23 @@ export async function analyzeEvent(input: EventAnalysisInput, onProgress?: (prog
     mark('visionOcr');
     mark('plateOcr');
     const overlay = anchorImagePath ? overlayEventTime(vision.filter((item) => item.path === anchorImagePath)) : null;
+    const watermarkGps = !input.gps
+      ? extractWatermarkGpsFromObservations(
+          vision
+            .filter((item) => (anchorImagePath ? item.path === anchorImagePath : true))
+            .flatMap((item) => item.observations),
+        ) ??
+        extractWatermarkGpsFromObservations(vision.flatMap((item) => item.observations))
+      : null;
     onProgress?.({label:'核对道路位置'});
-    const [geocodedLocation, direction] = await Promise.all([
+    const [initialLocation, direction] = await Promise.all([
       locationPromise,
       directionPromise,
     ]);
+    const geocodedLocation = !input.gps && watermarkGps ? await geocode(watermarkGps) : initialLocation;
+    const detectedGps = watermarkGps
+      ? { ...watermarkGps, source: 'overlay-ocr' as const, coordinateSystem: 'WGS-84' as const }
+      : undefined;
     mark('locationWait');
     const signs=roadCandidates(vision.filter(item=>roadPaths.includes(item.path)),roadTimes);
     const location=geocodedLocation;
@@ -587,6 +611,7 @@ export async function analyzeEvent(input: EventAnalysisInput, onProgress?: (prog
       recommendedFrameOffsets:recommended.map(frame=>frame.offsetSeconds),
       analyzedAt: new Date().toISOString(),
       eventTime: overlay ? { value: overlay.value, confidence: overlay.confidence, source: 'overlay-ocr' } : { value: input.eventTime, confidence: 0.75, source: 'media-timestamp' },
+      ...(detectedGps ? { detectedGps } : {}),
       location,
       direction: direction ?? { value: '', bearingDegrees: null, confidence: 0, source: 'unavailable' },
       plates: anchoredPlates,
@@ -637,6 +662,20 @@ export async function analyzeSelectedEvidence(input: EventAnalysisInput, progres
   mark('locationWait');
   if (input.metadataOnly) {
     progress?.({label:'读取地点与行驶方向'});
+    if (!input.gps && input.detectWatermarkGps) {
+      const coordinator = input.plateCoordinator ?? new PlateRecognitionCoordinator(legacyRecognizers());
+      const watermarkGps =
+        (await readWatermarkGpsFromImage(input.photoPath, coordinator, input.signal)) ??
+        (await readWatermarkGpsFromVideoFrame(input.videoPath, input.eventOffsetSeconds, coordinator, input.signal));
+      if (watermarkGps) {
+        result.detectedGps = {
+          ...watermarkGps,
+          source: 'overlay-ocr',
+          coordinateSystem: 'WGS-84',
+        };
+        result.location = await geocode(watermarkGps);
+      }
+    }
     result.direction = await gpsDirection(input,eventTime,videos.map(v=>v.path)).catch(()=>null) ?? result.direction;
     mark('gpsDirection');timingsMs.total=Math.round(performance.now()-started);
     return result;

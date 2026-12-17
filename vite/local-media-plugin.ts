@@ -48,6 +48,7 @@ import {parseUsageIdentity, recordTelemetry} from '../lib/telemetry/local';
 import {saveRegressionCase} from '../lib/storage/regression-library';
 import {UploadQualityError} from '../lib/export/upload-video';
 import {saveManualVideoClock} from '../lib/media/manual-video-clock';
+import { readWatermarkGpsFromImage, readWatermarkGpsFromVideoFrame } from '../lib/media/watermark-gps.ts';
 import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { access, lstat, mkdir, open, realpath } from 'node:fs/promises';
@@ -1626,8 +1627,16 @@ export function installRoutes(
         const actualOffset = (await videoFrameOffsets(video.path)).find(at => at + 0.000001 >= offset);
         const actualTime = actualOffset === undefined ? null : evidenceGpsTime(timing, actualOffset);
         if (!actualTime) throw new HttpError(400, 'invalid_gps_frame', '找不到关键画面的时间戳。');
-        const sample = async (snapshot?: PluginSnapshot) => sampleEvidenceGps(photo.path, photo.rootPath, video.path, new Date(actualTime),
-          {timeZone: options.timeZone, device: await sourceForCase(snapshot, body.photoId as string)});
+        const sample = async (snapshot?: PluginSnapshot) => {
+          const base = await sampleEvidenceGps(photo.path, photo.rootPath, video.path, new Date(actualTime),
+            {timeZone: options.timeZone, device: await sourceForCase(snapshot, body.photoId as string)});
+          if (base.daily || base.embedded) return base;
+          const plateCoord = coordinator(snapshot);
+          const watermark =
+            (await readWatermarkGpsFromVideoFrame(video.path, actualOffset ?? offset, plateCoord)) ??
+            (photo.kind === 'photo' ? await readWatermarkGpsFromImage(photo.path, plateCoord) : null);
+          return watermark ? { ...base, watermark } : base;
+        };
         return plugins ? plugins.use(sample) : sample();
       })().then(value => sendJson(response, 200, value), error => errorResponse(response, error));
       return;
@@ -2539,6 +2548,7 @@ export function installRoutes(
           const caseId = String(body.photoId);
           const configuredPrefix = readOnboardingSettings(index.getPreference(ONBOARDING_PREFERENCE_KEY)).platePrefix || undefined;
           const input = await analysisInputFromBody(body, index, await sourceForCase(snapshot, caseId));
+          if (body.detectWatermarkGps === true) input.detectWatermarkGps = true;
           input.plateCoordinator = plate;
           input.defaultRegionPrefix = configuredPrefix;
           if (snapshot) input.judgment = judgment?.capability ?? null;
