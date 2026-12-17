@@ -191,7 +191,7 @@
     display: grid;
     flex: 1;
     min-height: 0;
-    grid-template-columns: minmax(0, 1fr) clamp(184px, 18vw, 224px);
+    grid-template-columns: minmax(0, 1fr) clamp(216px, 22vw, 300px);
     gap: 10px;
   }
   .review-export-video-region {
@@ -202,21 +202,33 @@
   }
   .review-export-video-region video { height: 100%; }
   .review-export-frames {
-    display: grid;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
     min-height: 0;
-    grid-template-rows: repeat(3, minmax(0, 1fr));
     gap: 8px;
+    overflow-y: auto;
   }
   .review-export-frame {
     display: flex;
+    flex: 0 0 auto;
     min-height: 0;
     flex-direction: column;
     overflow: hidden;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
+    background: var(--card);
   }
-  .review-export-frame-image { min-height: 0; height: auto; flex: 1; aspect-ratio: auto; }
-  .review-export-frame > p { flex-shrink: 0; padding: 3px; }
+  .review-export-frame-image { flex: none; height: auto; aspect-ratio: 16 / 9; border-radius: 0; background: #14161b; }
+  .review-export-frame-label {
+    flex-shrink: 0;
+    margin: 0;
+    padding: 5px 8px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted-foreground);
+  }
 }
 
 @media (min-width: 1024px) and (max-width: 1279px) {

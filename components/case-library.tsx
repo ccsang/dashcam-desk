@@ -126,7 +126,7 @@ function Preview({
         onClick={onOpen}
         aria-label={`放大查看${name}`}
         title={`点击放大查看${name}`}
-        className={`group relative block w-full cursor-zoom-in overflow-hidden rounded bg-muted focus-visible:outline-2 focus-visible:outline-ring ${interactive ? 'review-export-frame-image' : 'aspect-video'}`}
+        className={`group relative block w-full cursor-zoom-in overflow-hidden focus-visible:outline-2 focus-visible:outline-ring ${interactive ? 'review-export-frame-image aspect-video bg-[#14161b]' : 'aspect-video rounded bg-muted'}`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element -- Local cached evidence. */}
         <img
@@ -277,8 +277,8 @@ export function ExportHistoryItem({
         {inline || expanded ? (
           <div className={inline ? "review-export-evidence-layout" : "space-y-4 py-4"}>
             <section className={inline ? 'review-export-video-region' : undefined} aria-label="提交视频">
-              {inline && mygo ? <ExportedVideo src={videoSrc} onLoaded={videoLoaded} onPlay={videoPlayed} onError={videoFailed} /> : (
-                <video controls preload="metadata" aria-label="实际导出的视频" src={videoSrc}
+              {inline && mygo ? <ExportedVideo key={videoSrc} src={videoSrc} autoPlay onLoaded={videoLoaded} onPlay={videoPlayed} onError={videoFailed} /> : (
+                <video controls preload={inline ? 'auto' : 'metadata'} autoPlay={inline} playsInline aria-label="实际导出的视频" src={videoSrc}
                   onPlay={videoPlayed} onLoadedData={videoLoaded} onError={videoFailed}
                   className="block min-h-0 w-full rounded-md object-contain" />
               )}
@@ -297,7 +297,7 @@ export function ExportHistoryItem({
                     onOpen={() => setLightbox({ src, name: label })}
                     onAvailability={onPreviewReady ? ready => setReadyImages(previous => ({ ...previous, [role]: ready })) : undefined}
                   />
-                  <p className="mt-1 text-center text-xs text-muted-foreground">
+                  <p className={inline ? 'review-export-frame-label' : 'mt-1 text-center text-xs text-muted-foreground'}>
                     {label}
                   </p>
                 </div>

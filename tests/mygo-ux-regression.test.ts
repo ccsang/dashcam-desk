@@ -57,7 +57,7 @@ void test('item 3: evidence cards expose compact Camera icon button with 用当�
   assert.match(editor, /\{wideRail \? replaceAction : null\}/u);
   assert.match(editor, /const current = await capture\(\);\s*if \(current\) set\(current\.videoId, current\.offset\);/u);
   assert.match(editor, /<PopoverContent side=\{wideRail \? 'left' : 'bottom'\}[^>]*border border-border bg-card/u);
-  const cardRule = /\.mygo-workspace \.review-evidence-layout \.review-evidence-card,\s*\.mygo-workspace \.review-export-frame\s*\{([^}]*)\}/u.exec(css);
+  const cardRule = /\.mygo-workspace \.review-evidence-layout \.review-evidence-card\s*\{([^}]*)\}/u.exec(css);
   assert.ok(cardRule, 'expected review-evidence-card rule in mygo.css');
   assert.equal(/overflow\s*:\s*hidden/u.test(cardRule[1]), false, 'card container must not clip popover');
 });
@@ -78,6 +78,10 @@ void test('items 5 & 6: MyGo enables 3-step ReviewGroupNavigation, removes 成�
   assert.doesNotMatch(dashboard, /成品复核/u);
   assert.match(css, /\.mygo-workspace \.review-export-evidence-layout\s*\{[^}]*flex:\s*1;\s*min-height:\s*0;/u);
   assert.match(css, /\.mygo-workspace \.mygo-export-stage\s*\{[^}]*flex:\s*1;\s*min-height:\s*0;/u);
+  assert.match(css, /\.mygo-workspace \.review-export-frame \.review-export-frame-image\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9;/u);
+  const exportedVideo = read('components/exported-video.tsx');
+  assert.match(exportedVideo, /autoPlay\s*=\s*true/u);
+  assert.match(exportedVideo, /onCanPlay=\{event => attemptAutoPlay\(event\.currentTarget\)\}/u);
 });
 
 void test('item 7: in-progress submission keeps single 下一个待研判 enabled and notifies original case results', () => {

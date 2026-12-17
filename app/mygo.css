@@ -241,7 +241,7 @@ body:has(.mygo-workspace),
 .mygo-case-progress + .mygo-save-state { margin-left: 0; }
 .mygo-transition-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 9px; border-radius: 999px; background: #edf0fa; color: #2d4298; font-size: 11.5px; font-weight: 500; }
 .mygo-workspace .review-columns {
-  --mygo-evidence-width: clamp(184px, 19vw, 240px);
+  --mygo-evidence-width: clamp(196px, 20vw, 264px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(260px, 24vw, 330px);
   grid-template-rows: minmax(0, 1fr);
@@ -261,11 +261,20 @@ body:has(.mygo-workspace),
   overscroll-behavior: contain;
 }
 .mygo-workspace .review-media[hidden] { display: none; }
-.mygo-workspace .review-evidence-layout, .mygo-workspace .review-export-evidence-layout {
+.mygo-workspace .review-evidence-layout {
   display: grid;
   flex: 1;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr) var(--mygo-evidence-width);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
+}
+.mygo-workspace .review-export-evidence-layout {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) clamp(224px, 24vw, 320px);
   grid-template-rows: minmax(0, 1fr);
   align-items: stretch;
   gap: 12px;
@@ -374,8 +383,7 @@ body:has(.mygo-workspace),
   height: 100%;
 }
 .mygo-workspace .review-evidence-layout #review-evidence > * { margin-block: 0; }
-.mygo-workspace .review-evidence-layout .review-evidence-frames,
-.mygo-workspace .review-export-frames {
+.mygo-workspace .review-evidence-layout .review-evidence-frames {
   display: grid;
   flex: 1;
   min-width: 0;
@@ -385,7 +393,18 @@ body:has(.mygo-workspace),
   grid-template-rows: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
-.mygo-workspace .review-evidence-layout .review-evidence-card, .mygo-workspace .review-export-frame {
+.mygo-workspace .review-export-frames {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.mygo-workspace .review-evidence-layout .review-evidence-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -396,9 +415,19 @@ body:has(.mygo-workspace),
   border-radius: 8px;
   background: var(--mygo-surface);
 }
+.mygo-workspace .review-export-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--mygo-hairline);
+  border-radius: 8px;
+  background: var(--mygo-surface);
+}
 .mygo-workspace .review-evidence-card[data-active='true'] { border-color: var(--mygo-text); }
-.mygo-workspace .review-evidence-layout #review-evidence .review-evidence-image,
-.mygo-workspace .review-export-frame .review-export-frame-image {
+.mygo-workspace .review-evidence-layout #review-evidence .review-evidence-image {
   display: block;
   width: 100%;
   flex: 1;
@@ -409,9 +438,30 @@ body:has(.mygo-workspace),
   background: var(--mygo-media);
   overflow: hidden;
 }
+.mygo-workspace .review-export-frame .review-export-frame-image {
+  display: block;
+  width: 100%;
+  flex: none;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: 0;
+  background: #14161b;
+  overflow: hidden;
+}
 .mygo-workspace .review-evidence-image > button { position: absolute; inset: 0; }
-.mygo-workspace .review-export-frame-image img { object-fit: contain; }
-.mygo-workspace .review-export-frame > p, .mygo-workspace .review-evidence-caption { padding: 1px 4px; min-height: 20px; margin: 0; text-align: start; flex: none; }
+.mygo-workspace .review-export-frame-image img { width: 100%; height: 100%; object-fit: contain; }
+.mygo-workspace .review-evidence-caption { padding: 1px 4px; min-height: 20px; margin: 0; text-align: start; flex: none; }
+.mygo-workspace .review-export-frame-label {
+  flex: none;
+  margin: 0;
+  padding: 5px 8px;
+  border-top: 1px solid var(--mygo-hairline);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--mygo-secondary);
+  text-align: start;
+}
 .mygo-workspace .review-evidence-caption [data-slot='radio-group-item'] { margin-left: auto; }
 .mygo-workspace .review-evidence-caption > button { flex-shrink: 0; }
 .mygo-workspace .review-evidence-caption .review-evidence-more { width: 20px; height: 20px; }
