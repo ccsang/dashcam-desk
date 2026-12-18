@@ -850,7 +850,8 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
   const queue = useAutomaticSubmissions();
   const [busy, setBusy] = React.useState(''),
     [lookup, setLookup] = React.useState<SubmissionJob | null>(null),
-    [remoteId, setRemoteId] = React.useState('');
+    [remoteId, setRemoteId] = React.useState(''),
+    [confirmUnsubmitted, setConfirmUnsubmitted] = React.useState<SubmissionJob | null>(null);
   async function action(job: SubmissionJob, command: string, id?: string) {
     setBusy(job.id);
     try {
@@ -882,6 +883,10 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
   async function taskAction(row: TaskView, command: string) {
     setLocalError('');
     if (row.source !== 'manual-archive') {
+      if (command === 'confirm_unsubmitted') {
+        setConfirmUnsubmitted(row.job);
+        return;
+      }
       await action(row.job, command);
       return;
     }
@@ -942,7 +947,21 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
           {lookupJob?.action === 'sync' && lookupJob.state === 'succeeded' ? <p className="text-sm">已关联回执：{lookupJob.receipt}</p> : null}
           {lookupJob?.action === 'sync' && lookupJob.state === 'failed' && !lookupJob.reportCandidates?.length ? <div className="space-y-2 text-sm">
             <output className="block">{lookupJob.message}</output>
-            <Button variant="outline" disabled={Boolean(busy)} onClick={() => void action(lookupJob, 'sync')}>重新查找回执</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" disabled={Boolean(busy)} onClick={() => void action(lookupJob, 'sync')}>重新查找回执</Button>
+              {submittedJob?.state === 'uncertain' ? (
+                <Button
+                  variant="outline"
+                  disabled={Boolean(busy)}
+                  onClick={() => {
+                    setLookup(null);
+                    setConfirmUnsubmitted(submittedJob);
+                  }}
+                >
+                  确认平台未收到
+                </Button>
+              ) : null}
+            </div>
           </div> : null}
           <details>
             <summary className="cursor-pointer text-sm text-muted-foreground">已知详情编号（可选）</summary>
@@ -960,6 +979,36 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
             核对并同步
           </Button>
           </details>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(confirmUnsubmitted)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmUnsubmitted(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogTitle>确认平台未收到本次提交？</DialogTitle>
+          <DialogDescription>
+            {confirmUnsubmitted
+              ? `请确认已在「核对提交结果」或微信小程序中核实平台没有 ${confirmUnsubmitted.plate}（${new Date(confirmUnsubmitted.eventTime).toLocaleString('zh-CN', { hour12: false })}）的对应记录。确认后将解除“待核对”锁定，你可手动点击「重试提交」（不会自动重新发送）。`
+              : ''}
+          </DialogDescription>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" disabled={Boolean(busy)} onClick={() => setConfirmUnsubmitted(null)}>
+              取消
+            </Button>
+            <Button
+              disabled={Boolean(busy) || !confirmUnsubmitted}
+              onClick={async () => {
+                if (!confirmUnsubmitted) return;
+                const ok = await action(confirmUnsubmitted, 'confirm_unsubmitted');
+                if (ok) setConfirmUnsubmitted(null);
+              }}
+            >
+              确认未收到并解锁
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

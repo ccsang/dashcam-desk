@@ -362,7 +362,7 @@ export async function findRemoteReport(
   if (!found.size)
     throw new SubmissionError(
       'failed',
-      '尚未找到对应举报；请稍后同步或在小程序核对，暂不重复提交。',
+      '尚未找到对应举报；请稍后同步或在小程序核对。若确认平台未收到，可在原任务更多操作中选择「确认平台未收到」后重试提交。',
     );
   let selected = [...found.values()];
   let matchedBy: ReportMatchMethod | undefined;

@@ -79,7 +79,7 @@ export const usageActions = [
   'cancel', 'close', 'save', 'resolve_local', 'resolve_saved', 'delete', 'attach', 'download',
   'cleanup', 'migrate', 'change', 'reveal', 'seek', 'play', 'range', 'mute', 'copy', 'zoom',
   'settings', 'storage', 'queue', 'authorize', 'quality', 'session_check', 'session_update', 'watch', 'token_view',
-  'token_clear', 'start', 'stop', 'keep_materials', 'status', 'archive', 'match', 'reopen',
+  'token_clear', 'start', 'stop', 'keep_materials', 'status', 'archive', 'match', 'reopen', 'confirm_unsubmitted',
 ] as const;
 export type UsageAction = typeof usageActions[number];
 export const workflowCounts = [

@@ -936,7 +936,7 @@ export class SubmissionQueue {
   }
   action(
     id: string,
-    action: 'retry' | 'cancel' | 'sync' | 'archive' | 'keep_materials',
+    action: 'retry' | 'cancel' | 'sync' | 'archive' | 'keep_materials' | 'confirm_unsubmitted',
     remoteId?: string,
     usage?: UsageIdentity,
     automatic = false,
@@ -1030,6 +1030,30 @@ export class SubmissionQueue {
       this.kick();
       return next;
     }
+    if (action === 'confirm_unsubmitted') {
+      if (job.action !== 'submit' || job.state !== 'uncertain')
+        throw Error('只有结果待核对的提交任务可以确认未提交。');
+      if (
+        this.list().some(
+          (other) => other.reconciles === job.id && pending.has(other.state),
+        )
+      )
+        throw Error('请先等待当前核对任务完成或取消后再操作。');
+      if (
+        job.remoteId ||
+        this.list().some(
+          (other) => other.reconciles === job.id && other.state === 'succeeded',
+        )
+      )
+        throw Error('该任务已关联平台回执，请勿重置。');
+      return this.update(job, {
+        state: 'failed',
+        progress: 0,
+        message: '已确认平台未收到，可重试提交。',
+        reportCandidates: undefined,
+        reportCandidateCount: undefined,
+      });
+    }
     if (action !== 'retry' || job.state !== 'failed')
       throw Error('只有明确失败的任务可以重试；结果不明请先同步。');
     this.assertScheduleDeadline(job);
@@ -1117,13 +1141,16 @@ export class SubmissionQueue {
       message: `${message} ${retryAt < schedule.deadline ? `自动重试 ${formatSummaryTime(retryAt)}。` : '已无足够时间重试。'}`,
     }, 'network');
   }
-  private schedulePostSubmitSync(job: SubmissionJob) {
+  private schedulePostSubmitSync(job: SubmissionJob, afterFreshSubmit = false) {
     if (
       job.action !== 'submit' ||
       job.state !== 'succeeded' ||
       !job.syncAfterSubmit ||
       job.remoteId ||
-      this.list().some((other) => other.reconciles === job.id)
+      this.list().some((other) =>
+        other.reconciles === job.id &&
+        (!afterFreshSubmit || pending.has(other.state) || other.state === 'succeeded'),
+      )
     )
       return;
     this.action(job.id, 'sync',undefined,undefined,true);
@@ -1380,7 +1407,7 @@ export class SubmissionQueue {
               syncAfterSubmit: true,
               message: '已提交，已安排自动同步平台编号。',
             });
-            this.schedulePostSubmitSync(job);
+            this.schedulePostSubmitSync(job, true);
             this.store.applyAutomaticSubmission(job);
           }
         } catch (error) {

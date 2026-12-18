@@ -1521,7 +1521,7 @@ export function installRoutes(
         }
         const match=/^\/api\/local\/submission-queue\/([a-zA-Z0-9-]+)\/action$/.exec(path);
         if(match){
-          const action = body.action as 'retry'|'cancel'|'sync'|'archive'|'keep_materials';
+          const action = body.action as 'retry'|'cancel'|'sync'|'archive'|'keep_materials'|'confirm_unsubmitted';
           const job = submissions.action(match[1],action,body.remoteId as string | undefined,parseUsageIdentity(body.usage));
           observation?.update({eventId:job.caseId,action:body.remoteId && action==='sync'?'match':action,
             ...(action==='archive'||action==='keep_materials'?{feature:'archive'}:{}),

@@ -201,9 +201,14 @@ function Actions({
         label: job.state === 'uncertain' ? '核对提交结果' : '同步审核状态',
         run: action('sync'),
       };
-      if (job.state === 'uncertain') primary = sync;
-      else items.push(sync);
-      if (job.state === 'succeeded') items.push({ label: '关联平台回执', run: () => onLookup(job) });
+      if (job.state === 'uncertain') {
+        primary = sync;
+        items.push({ label: '关联平台回执', run: () => onLookup(job) });
+        items.push({ label: '确认平台未收到', run: action('confirm_unsubmitted') });
+      } else {
+        items.push(sync);
+        items.push({ label: '关联平台回执', run: () => onLookup(job) });
+      }
     }
   }
   if (!primary && !items.length) return null;

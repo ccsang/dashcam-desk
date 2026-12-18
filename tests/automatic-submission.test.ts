@@ -4510,3 +4510,65 @@ void test('1050-row unified batch fallback circuit breaker caps pending probe af
     assert.equal(platformB.counts.allPages, 0);
   }
 });
+
+void test('confirm_unsubmitted unlocks an uncertain submission after verification finds no record while rejecting active sync or non-uncertain jobs', async () => {
+  const { store } = memory();
+  let submitAttempt = 0;
+  const queue = new SubmissionQueue(store, adapter(), async (url) => {
+    const target = requestUrl(url);
+    if (target.endsWith('report/submit')) {
+      submitAttempt++;
+      if (submitAttempt === 1) throw new Error('network reset');
+      return Response.json({ code: '0000', data: '操作成功' });
+    }
+    if (target.endsWith('report/pageQueryList')) {
+      return Response.json({
+        code: '0000',
+        data:
+          submitAttempt === 1
+            ? { rows: [], total: 0 }
+            : { rows: [remoteRow], total: 1 },
+      });
+    }
+    if (target.endsWith('report/queryById')) {
+      return Response.json({ code: '0000', data: remoteRow });
+    }
+    throw Error(`Unexpected url: ${target}`);
+  });
+  try {
+    queue.setSession(session);
+    const [submitJob] = queue.enqueue(['uncertain-unlock'], 'submit', '01');
+    await finish(queue);
+
+    // 1) Lost POST response locks the case in uncertain state; ordinary retry is still forbidden.
+    const stuck = queue.list().find((j) => j.id === submitJob.id)!;
+    assert.equal(stuck.state, 'uncertain');
+    assert.throws(() => queue.action(submitJob.id, 'retry'), /结果不明请先同步/);
+    assert.throws(() => queue.enqueue(['uncertain-unlock'], 'submit', '01'), /待核对/);
+
+    // 2) Reconcile sync finds 0 records and fails without clearing uncertain automatically.
+    const syncJob = queue.action(submitJob.id, 'sync');
+    assert.throws(() => queue.action(submitJob.id, 'confirm_unsubmitted'), /等待当前核对任务/);
+    await finish(queue);
+    const failedSync = queue.list().find((j) => j.id === syncJob.id)!;
+    assert.equal(failedSync.state, 'failed');
+    assert.match(failedSync.message, /尚未找到对应举报/);
+    assert.equal(queue.list().find((j) => j.id === submitJob.id)?.state, 'uncertain');
+
+    // 3) Explicit user confirmation transitions uncertain -> failed, unlocking manual retry.
+    const unlocked = queue.action(submitJob.id, 'confirm_unsubmitted');
+    assert.equal(unlocked.state, 'failed');
+    assert.match(unlocked.message, /已确认平台未收到/);
+    assert.throws(() => queue.action(submitJob.id, 'confirm_unsubmitted'), /只有结果待核对/);
+
+    // 4) User manually retries submit -> succeeds and syncs receipt cleanly.
+    queue.action(submitJob.id, 'retry');
+    await finish(queue);
+    const finalSubmit = queue.list().find((j) => j.id === submitJob.id)!;
+    assert.equal(finalSubmit.state, 'succeeded');
+    assert.equal(finalSubmit.remoteId, String(remoteRow.id));
+    assert.equal(submitAttempt, 2);
+  } finally {
+    queue.stop();
+  }
+});
