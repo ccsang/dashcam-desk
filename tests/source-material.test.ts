@@ -20,6 +20,7 @@ import { test } from 'node:test';
 import { exportCase } from '../lib/export/case-exporter.ts';
 import { narrowExportRangeToUsedSources } from '../lib/export/selected-range.ts';
 import {
+  canPrepareSourceFast,
   prepareSourceMaterial,
   readCachedSourceSha256,
   readSourceIdentity,
@@ -291,7 +292,7 @@ void test('verified copy reuse blocks single-field tampering, validates reused-c
     let verifyAttempt = 0;
     const reusedFallback = await prepareSourceMaterial(srcA, join(ws.root, 'reused-fallback.mp4'), {
       disableClone: true,
-      disableHardlink: true,
+      allowSameVolumeRecopy: true,
       onVerifyCopy: async (copyPath) => {
         verifyAttempt++;
         if (verifyAttempt === 1) return '0'.repeat(64);
@@ -303,20 +304,6 @@ void test('verified copy reuse blocks single-field tampering, validates reused-c
     assert.equal(reusedFallback.strategy, 'stream-copy');
     assert.equal(reusedFallback.sha256, hashA);
     assert.deepEqual(readFileSync(join(ws.root, 'reused-fallback.mp4')), payloadA);
-
-    // Zero-copy same-volume hardlink reuse (crucial for HFS+ / NTFS / ext4 external disks where CoW clone is unavailable).
-    const reusedHardlinkPath = join(ws.root, 'reused-hardlink.mp4');
-    const reusedHardlink = await prepareSourceMaterial(srcA, reusedHardlinkPath, {
-      disableClone: true,
-    });
-    assert.equal(reusedHardlink.strategy, 'reused-hardlink');
-    await reusedHardlink.verify();
-    assert.equal(reusedHardlink.sha256, hashA);
-    assert.deepEqual(readFileSync(reusedHardlinkPath), payloadA);
-    assert.equal(statSync(reusedHardlinkPath).ino, statSync(copyA).ino, 'reused-hardlink must share inode with verified copy');
-    // Unlinking the earlier verified copy leaves the new hardlink intact.
-    rmSync(copyA);
-    assert.deepEqual(readFileSync(reusedHardlinkPath), payloadA);
 
     // Explicit reused-clone path verification (srcB non-cloneable external, copyB cloneable SSD).
     const reusedClone = await prepareSourceMaterial(srcB, join(ws.root, 'reused-clone.mp4'), {
@@ -331,6 +318,91 @@ void test('verified copy reuse blocks single-field tampering, validates reused-c
 
     assert.equal(SOURCE_SHA256_REVISION, 'source-sha256-v2');
     assert.equal(SOURCE_COPY_INDEX_REVISION, 'source-copy-v2');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+void test('non-APFS volumes never reuse originals via hardlink, preserve writable modes, and bypass fast queue', async () => {
+  const ws = makeTempWorkspace('dashcam-source-no-hardlink-');
+  try {
+    const srcA = join(ws.root, 'ext-src-a.mp4');
+    const srcB = join(ws.root, 'ext-src-b.mp4');
+    const copyA = join(ws.root, 'ext-copy-a.mp4');
+    const copyB = join(ws.root, 'ext-copy-b.mp4');
+    const payloadA = Buffer.from('dashcam-non-apfs-segment-AAAA-1234567890');
+    const payloadB = Buffer.from('dashcam-non-apfs-segment-BBBB-1234567890');
+    writeFileSync(srcA, payloadA);
+    writeFileSync(srcB, payloadB);
+    const hashA = sha256Hex(payloadA);
+
+    const initA = await prepareSourceMaterial(srcA, copyA, {
+      disableClone: true,
+      disableCopyReuse: true,
+    });
+    await initA.verify();
+    await recordVerifiedSourceCopy(srcA, initA.sourceIdentity, initA.sha256, copyA, initA.copyIdentity);
+
+    const initB = await prepareSourceMaterial(srcB, copyB, {
+      disableClone: true,
+      disableCopyReuse: true,
+    });
+    await initB.verify();
+    await recordVerifiedSourceCopy(srcB, initB.sourceIdentity, initB.sha256, copyB, initB.copyIdentity);
+
+    const copyABefore = statSync(copyA);
+    const copyAModeBefore = copyABefore.mode & 0o777;
+    assert.notEqual(copyAModeBefore & 0o200, 0, 'initial verified copy should remain owner-writable');
+
+    // 1. Simulated non-APFS volume (probeCloneSupport => false) must fall back to independent stream-copy,
+    //    never creating a hardlink and never chmod-ing the earlier verified copy to 0o444.
+    const nonApfsDst = join(ws.root, 'non-apfs-dst.mp4');
+    const nonApfsPrepared = await prepareSourceMaterial(srcA, nonApfsDst, {
+      probeCloneSupport: async () => false,
+    });
+    assert.equal(nonApfsPrepared.strategy, 'stream-copy');
+    await nonApfsPrepared.verify();
+    assert.equal(nonApfsPrepared.sha256, hashA);
+    assert.deepEqual(readFileSync(nonApfsDst), payloadA);
+
+    const copyAAfter = statSync(copyA);
+    const nonApfsDstStat = statSync(nonApfsDst);
+    assert.notEqual(nonApfsDstStat.ino, copyAAfter.ino, 'non-APFS export must use an independent inode');
+    assert.equal(copyAAfter.nlink, 1, 'earlier verified copy must keep nlink === 1');
+    assert.equal(nonApfsDstStat.nlink, 1, 'new export copy must keep nlink === 1');
+    assert.equal(copyAAfter.mode & 0o777, copyAModeBefore, 'earlier verified copy mode must stay unchanged');
+    assert.notEqual(nonApfsDstStat.mode & 0o200, 0, 'new export copy must remain owner-writable (not 0o444)');
+
+    // Mutating and removing copyA must not affect nonApfsDst.
+    writeFileSync(copyA, Buffer.alloc(payloadA.length, 0x22));
+    rmSync(copyA);
+    assert.deepEqual(readFileSync(nonApfsDst), payloadA);
+
+    // 2. disableClone without allowSameVolumeRecopy must also fall back to independent stream-copy.
+    const disableCloneDst = join(ws.root, 'disable-clone-dst.mp4');
+    const disableClonePrepared = await prepareSourceMaterial(srcB, disableCloneDst, {
+      disableClone: true,
+    });
+    assert.equal(disableClonePrepared.strategy, 'stream-copy');
+    await disableClonePrepared.verify();
+    assert.notEqual(statSync(disableCloneDst).ino, statSync(copyB).ino);
+    assert.equal(statSync(copyB).nlink, 1);
+    assert.equal(statSync(disableCloneDst).nlink, 1);
+
+    // 3. canPrepareSourceFast must return false on non-APFS volumes even with a reusable verified copy,
+    //    while returning true when the reusable copy itself supports CoW cloning.
+    assert.equal(
+      await canPrepareSourceFast(srcB, ws.root, {
+        probeCloneSupport: async () => false,
+      }),
+      false,
+    );
+    assert.equal(
+      await canPrepareSourceFast(srcB, ws.root, {
+        probeCloneSupport: async (sourcePath) => sourcePath === realpathSync(copyB),
+      }),
+      true,
+    );
   } finally {
     ws.cleanup();
   }

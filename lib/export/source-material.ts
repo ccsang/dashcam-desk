@@ -3,9 +3,7 @@ import { execFile } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { type BigIntStats, constants, createReadStream } from 'node:fs';
 import {
-  chmod,
   copyFile,
-  link,
   lstat,
   mkdir,
   open,
@@ -42,7 +40,6 @@ export interface FileIdentity {
 export type SourcePreparationStrategy =
   | 'cow-clone'
   | 'reused-clone'
-  | 'reused-hardlink'
   | 'reused-copy'
   | 'stream-copy';
 
@@ -56,7 +53,7 @@ export interface PreparedSourceMaterial {
 
 export interface PrepareSourceOptions {
   disableClone?: boolean;
-  disableHardlink?: boolean;
+  allowSameVolumeRecopy?: boolean;
   disableCopyReuse?: boolean;
   disableHashCache?: boolean;
   expectedSourceIdentity?: FileIdentity;
@@ -759,54 +756,6 @@ async function assertCopiedLength(
   return identityFromStat(dstStat);
 }
 
-async function tryHardlinkVerifiedCopy(
-  verifiedCopyPath: string,
-  destinationPath: string,
-  expectedCopyIdentity: FileIdentity,
-): Promise<FileIdentity | null> {
-  try {
-    const beforeStat = await lstat(verifiedCopyPath, { bigint: true });
-    if (!beforeStat.isFile() || beforeStat.isSymbolicLink()) return null;
-    if (!sameFileIdentity(identityFromStat(beforeStat), expectedCopyIdentity)) return null;
-    await link(verifiedCopyPath, destinationPath);
-    if (process.platform !== 'win32') {
-      await chmod(destinationPath, 0o444).catch(() => {});
-    }
-    const [dstStat, srcAfter] = await Promise.all([
-      lstat(destinationPath, { bigint: true }),
-      lstat(verifiedCopyPath, { bigint: true }),
-    ]);
-    if (
-      !dstStat.isFile() ||
-      dstStat.isSymbolicLink() ||
-      dstStat.dev !== beforeStat.dev ||
-      dstStat.ino !== beforeStat.ino ||
-      dstStat.size !== beforeStat.size ||
-      dstStat.mtimeNs !== beforeStat.mtimeNs ||
-      srcAfter.ino !== beforeStat.ino ||
-      srcAfter.size !== beforeStat.size ||
-      srcAfter.mtimeNs !== beforeStat.mtimeNs
-    ) {
-      await rm(destinationPath, { force: true }).catch(() => {});
-      return null;
-    }
-    return identityFromStat(dstStat);
-  } catch {
-    await rm(destinationPath, { force: true }).catch(() => {});
-    return null;
-  }
-}
-
-function sameImmutableInode(left: FileIdentity, right: FileIdentity): boolean {
-  // Note: hardlink creation/chmod updates ctimeNs on POSIX while dev/ino/size/mtimeNs remain invariant.
-  return (
-    left.dev === right.dev &&
-    left.ino === right.ino &&
-    left.size === right.size &&
-    left.mtimeNs === right.mtimeNs
-  );
-}
-
 async function resolveUsableVerifiedCopy(
   sourcePath: string,
   sourceIdentity: FileIdentity,
@@ -826,7 +775,7 @@ async function resolveUsableVerifiedCopy(
     if (normalizeAbsolutePath(canonical) !== normalizedPath) return null;
     if (copyStat.dev !== destDirDev) return null;
     const currentCopyIdentity = identityFromStat(copyStat);
-    if (!sameImmutableInode(currentCopyIdentity, record.copyIdentity)) return null;
+    if (!sameFileIdentity(currentCopyIdentity, record.copyIdentity)) return null;
     return { ...record, copyPath: normalizedPath, copyIdentity: currentCopyIdentity };
   } catch {
     return null;
@@ -836,6 +785,9 @@ async function resolveUsableVerifiedCopy(
 export async function canPrepareSourceFast(
   sourcePath: string,
   destinationDir: string,
+  options?: {
+    probeCloneSupport?: (sourcePath: string, destinationDir: string) => Promise<boolean>;
+  },
 ): Promise<boolean> {
   try {
     const [srcStat, dstDirStat] = await Promise.all([
@@ -843,7 +795,15 @@ export async function canPrepareSourceFast(
       stat(destinationDir, { bigint: true }),
     ]);
     if (!srcStat.isFile() || srcStat.isSymbolicLink()) return false;
-    if (await supportsVerifiedCowClone(sourcePath, destinationDir, srcStat.dev, dstDirStat.dev)) {
+    if (
+      await supportsVerifiedCowClone(
+        sourcePath,
+        destinationDir,
+        srcStat.dev,
+        dstDirStat.dev,
+        options?.probeCloneSupport,
+      )
+    ) {
       return true;
     }
     const reusable = await resolveUsableVerifiedCopy(
@@ -851,7 +811,14 @@ export async function canPrepareSourceFast(
       identityFromStat(srcStat),
       dstDirStat.dev,
     );
-    return reusable !== null;
+    if (!reusable) return false;
+    return supportsVerifiedCowClone(
+      reusable.copyPath,
+      destinationDir,
+      BigInt(reusable.copyIdentity.dev),
+      dstDirStat.dev,
+      options?.probeCloneSupport,
+    );
   } catch {
     return false;
   }
@@ -1046,60 +1013,11 @@ export async function prepareSourceMaterial(
             return result;
           }
         }
-        // Zero-copy same-volume hardlink for immutable verified originals (essential for HFS+ / NTFS / ext4 external drives).
-        if (!options.disableHardlink) {
-          const linkedIdentity = await tryHardlinkVerifiedCopy(
-            reusable.copyPath,
-            destinationPath,
-            reusable.copyIdentity,
-          );
-          if (linkedIdentity) {
-            if (options.onAfterCopy) await options.onAfterCopy(destinationPath, sourceIdentity);
-            await assertSourceUnchanged(sourcePath, sourceIdentity);
-            const result: PreparedSourceMaterial = {
-              sha256: reusable.sha256,
-              strategy: 'reused-hardlink',
-              sourceIdentity,
-              copyIdentity: linkedIdentity,
-              verify: async () => {
-                try {
-                  if (options.onVerifyCopy) {
-                    const dstDigest = await options.onVerifyCopy(destinationPath, reusable.sha256);
-                    if (dstDigest !== reusable.sha256) {
-                      throw new Error('已验证硬链接副本摘要不一致。');
-                    }
-                  }
-                  const finalCopyIdentity = await readSourceIdentity(destinationPath);
-                  if (!sameImmutableInode(linkedIdentity, finalCopyIdentity)) {
-                    throw new Error('已验证硬链接副本身份不一致。');
-                  }
-                  await assertSourceUnchanged(sourcePath, sourceIdentity);
-                  result.copyIdentity = finalCopyIdentity;
-                } catch (error) {
-                  if (error instanceof Error && error.message.startsWith('Source changed')) {
-                    throw error;
-                  }
-                  await rm(destinationPath, { force: true }).catch(() => {});
-                  await assertSourceUnchanged(sourcePath, sourceIdentity);
-                  const fresh = await runStreamCopyAndVerify(
-                    sourcePath,
-                    destinationPath,
-                    sourceIdentity,
-                    srcStat.size,
-                    options,
-                  );
-                  result.strategy = 'stream-copy';
-                  result.sha256 = fresh.sha256;
-                  result.copyIdentity = fresh.copyIdentity;
-                }
-              },
-            };
-            return result;
-          }
-        }
-        // Only fall back to same-volume full byte copy when explicitly requested (e.g. tests with disableHardlink)
+        // Same-volume hardlink reuse is intentionally disabled on non-APFS/non-CoW filesystems
+        // (e.g. HFS+ indirect nodes via `HFS+ Private Data` increase Catalog B-Tree risk and chmod 0444 leaks across links).
+        // Only fall back to same-volume full byte copy when explicitly requested (e.g. tests with allowSameVolumeRecopy)
         // because reading+writing+verifying on the same mechanical external drive is slower than copying directly from source.
-        if (!options.disableHardlink) {
+        if (!options.allowSameVolumeRecopy) {
           throw new Error('skip-slow-same-volume-recopy');
         }
         const { sourceSha256, bytesCopied } = await streamCopyAndHash(
