@@ -194,7 +194,7 @@ export function PluginSettingsForm({
         <PluginKeyGuide
           kind={isAmapPlugin ? 'amap' : 'ai'}
           preset={activeAiPreset}
-          defaultOpen={entry.status === 'pending'}
+          defaultOpen={false}
         />
       )}
       <div className="flex flex-wrap items-center gap-2">
