@@ -62,7 +62,7 @@ export function AppUpdateCard({
   return (
     <section
       aria-label={en ? 'App Updates' : '应用更新'}
-      className="space-y-3 rounded-lg border border-border bg-card p-4"
+      className="space-y-4 rounded-lg border border-border bg-card p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -116,7 +116,7 @@ export function AppUpdateCard({
           ) : null}
 
           {downloading ? (
-            <output aria-live="polite" className="block space-y-1.5">
+            <output aria-live="polite" className="block space-y-2">
               <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
                 <span>
                   {preparingInstall
@@ -157,7 +157,7 @@ export function AppUpdateCard({
           ) : null}
 
           {(available || downloading || ready) && state.releaseNotes ? (
-            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/40 p-2.5 font-sans text-xs text-muted-foreground">
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/40 p-3 font-sans text-xs text-muted-foreground">
               {state.releaseNotes}
             </pre>
           ) : null}

@@ -469,7 +469,7 @@ export function PluginPedalboardPage({
       <section className="chain-page" aria-label="插件处理链路">
         {/* Minimal Workspace Header */}
         <header className="chain-page-header">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="chain-page-title">插件处理链路</h1>
             {summary.health === 'healthy' ? (
               <span className="chain-health-badge" data-health="healthy">
@@ -717,7 +717,7 @@ export function PluginPedalboardPage({
         {selectedNode ? (
           <section className="chain-config-deck" aria-label={`${selectedNode.title}插件配置`}>
             <div className="chain-config-head">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <span className="chain-module-icon" data-tone={selectedNode.pedalTone} aria-hidden="true">
                   {(() => {
                     const SelectedIcon = NODE_ICONS[selectedNode.point];
@@ -746,7 +746,7 @@ export function PluginPedalboardPage({
                 </Tooltip>
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 {selectedNode.optional ? (
                   <Tooltip>
                     <TooltipTrigger
@@ -1061,7 +1061,7 @@ export function PluginPedalboardPage({
 
             {/* Standalone Transport Plugins */}
             {selectedNode.point === 'platform.material@1' && standaloneTransportPlugins.length > 0 ? (
-              <div className="space-y-2.5 pt-2">
+              <div className="space-y-2 pt-2">
                 <h3 className="text-xs font-medium text-muted-foreground">自动提交通道</h3>
                 <div className="chain-plugin-grid" data-mode="multi">
                   {standaloneTransportPlugins.map((transport) => {

@@ -490,7 +490,7 @@ body:has(.mygo-workspace),
 .mygo-task-sheet {
   width: min(490px, 100vw);
   max-width: 100%;
-  gap: 9px;
+  gap: 16px;
   padding: 12px;
   border-color: var(--mygo-hairline);
   background: #f7f7f9;
@@ -510,11 +510,12 @@ body:has(.mygo-workspace) [data-slot='sheet-overlay'] {
 .mygo-jobs .task-primary-action { width: auto; }
 .mygo-jobs [data-priority='receipt'] { background: var(--mygo-text); color: #fff; border-color: var(--mygo-text); }
 .mygo-jobs [data-priority='receipt']:hover { background: #343640; color: #fff; }
-.mygo-job { padding: 11px 12px; border-bottom: 1px solid var(--mygo-hairline); }
+.mygo-job { padding: 12px; border-bottom: 1px solid var(--mygo-hairline); }
 .mygo-job:last-child { border-bottom: 0; }
 .mygo-job-heading { display: flex; align-items: baseline; gap: 8px; }
 .mygo-job-heading time { flex-shrink: 0; font-size: 12px; color: var(--mygo-secondary); font-variant-numeric: tabular-nums; }
-.mygo-job-operation { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.mygo-job-operation { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.mygo-job-operation > .task-row-actions { margin-top: 0; }
 .mygo-job-detail { min-width: 0; color: var(--mygo-secondary); }
 .mygo-job-detail > p { font-weight: 550; }
 .mygo-jobs-empty { padding: 24px 12px; text-align: center; color: var(--mygo-secondary); }
@@ -747,11 +748,11 @@ body:has(.mygo-workspace) [data-slot='sheet-overlay'] {
 .chain-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   inline-size: 100%;
   max-inline-size: 1440px;
   margin-inline: auto;
-  padding-block-end: 28px;
+  padding-block-end: 32px;
 }
 
 .chain-page-header {
@@ -821,7 +822,7 @@ button.chain-health-badge:focus-visible {
 .chain-canvas {
   display: flex;
   flex-direction: column;
-  padding: 18px 16px 20px;
+  padding: 16px 16px 20px;
   border-radius: 12px;
   border: 1px solid var(--mygo-hairline);
   background-color: #f8f9fb;
@@ -862,7 +863,7 @@ button.chain-health-badge:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 10px 8px;
+  padding: 12px 8px;
   min-inline-size: 52px;
   border-radius: 10px;
   border: 1px dashed #cfd5e1;
@@ -955,14 +956,14 @@ button.chain-health-badge:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 9px 10px 7px;
+  gap: 8px;
+  padding: 8px 12px;
 }
 
 .chain-module-head-btn {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-inline-size: 0;
   flex: 1;
   padding: 0;
@@ -1033,8 +1034,8 @@ button.chain-health-badge:focus-visible {
   flex-direction: column;
   justify-content: space-between;
   flex: 1;
-  gap: 10px;
-  padding: 2px 10px 10px;
+  gap: 8px;
+  padding: 0 12px 12px;
   border: 0;
   background: transparent;
   text-align: left;
@@ -1057,8 +1058,8 @@ button.chain-health-badge:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  padding-block-start: 2px;
+  gap: 4px;
+  padding-block-start: 0;
 }
 
 .chain-readout-name {
@@ -1259,8 +1260,8 @@ button.chain-health-badge:focus-visible {
 .chain-config-deck {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px 16px;
+  gap: 16px;
+  padding: 16px;
   border-radius: 12px;
   border: 1px solid var(--mygo-hairline);
   background: var(--mygo-surface);
@@ -1272,8 +1273,8 @@ button.chain-health-badge:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-block-end: 11px;
+  gap: 12px;
+  padding-block-end: 12px;
   border-block-end: 1px solid var(--mygo-hairline);
 }
 
@@ -1296,7 +1297,7 @@ button.chain-health-badge:focus-visible {
 }
 
 .chain-empty-state {
-  padding: 20px;
+  padding: 24px;
   border-radius: 8px;
   border: 1px dashed var(--mygo-hairline);
   text-align: center;
@@ -1358,7 +1359,7 @@ button.chain-health-badge:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   min-block-size: 48px;
 }
 
@@ -1366,7 +1367,7 @@ button.chain-health-badge:focus-visible {
 .chain-plugin-row-static {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-inline-size: 0;
   flex: 1;
 }
@@ -1411,7 +1412,7 @@ button.chain-health-badge:focus-visible {
 }
 
 .chain-plugin-error {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font-size: 11.5px;
   color: #b91c1c;
 }
@@ -1445,7 +1446,7 @@ button.chain-health-badge:focus-visible {
 .chain-order-cluster {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex: none;
 }
 
@@ -1514,7 +1515,7 @@ button.chain-health-badge:focus-visible {
 .chain-meta-icons {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex: none;
 }
 
@@ -1556,15 +1557,15 @@ button.chain-health-badge:focus-visible {
 .chain-plugin-card-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex: none;
 }
 
 .chain-plugin-card-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 12px;
+  gap: 16px;
+  padding: 12px;
   border-block-start: 1px solid #eef0f4;
   background: #fafbfd;
   border-radius: 0 0 10px 10px;
@@ -1581,7 +1582,7 @@ button.chain-health-badge:focus-visible {
 .chain-plugin-details > summary {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   cursor: pointer;
   user-select: none;
   font-weight: 500;
@@ -1629,14 +1630,14 @@ button.chain-health-badge:focus-visible {
 .chain-plugin-details-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 6px 14px;
+  gap: 8px 16px;
   margin: 0;
 }
 
 .chain-plugin-details-grid > div {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 4px;
 }
 
 .chain-plugin-details-grid dt {
@@ -1654,15 +1655,16 @@ button.chain-health-badge:focus-visible {
   .chain-rail-stage {
     flex-direction: column;
     align-items: stretch;
+    gap: 16px;
   }
   .chain-endpoint {
     flex-direction: row;
-    padding: 6px 10px;
+    padding: 8px 12px;
   }
   .chain-node-row {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
+    gap: 16px;
   }
   .chain-connector {
     display: none;

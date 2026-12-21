@@ -7,8 +7,10 @@ import { featureUsed, measuredWorkflow } from '../lib/telemetry/client';
 
 export function BackgroundExportTasks({
   onOpen,
+  className,
 }: {
   onOpen: (job: ReviewExportJob) => Promise<void>;
+  className?: string;
 }) {
   const [jobs, setJobs] = useState<ReviewExportJob[]>([]);
   const [offset, setOffset] = useState(0);
@@ -67,7 +69,7 @@ export function BackgroundExportTasks({
   }
   if (!jobs.length && !offset && !error && !disconnected) return null;
   return (
-    <details className="mb-2 shrink-0 rounded-md border bg-card text-sm" onToggle={event => {
+    <details className={`shrink-0 rounded-md border bg-card text-sm ${className ?? ''}`} onToggle={event => {
       if (event.currentTarget.open) featureUsed('export','view','desktop',{source:'tasks'});
     }}>
       <summary className="cursor-pointer px-3 py-2">

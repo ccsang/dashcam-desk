@@ -4572,3 +4572,57 @@ void test('confirm_unsubmitted unlocks an uncertain submission after verificatio
     queue.stop();
   }
 });
+
+void test('missing target transport fails only that job without rerouting or blocking healthy queued jobs', async () => {
+  const { store } = memory();
+  const ports = adapter();
+  let uploadCalls = 0;
+  let submitCalls = 0;
+  let disableTwo = false;
+  ports.materialId = (id) => (id === 'two' ? 'disabled.material' : undefined);
+  ports.upload = async () => {
+    uploadCalls++;
+    return { test: 'materials' };
+  };
+  const queue = new SubmissionQueue(
+    store,
+    ports,
+    async (...args) => {
+      if (requestUrl(args[0]).endsWith('report/submit')) submitCalls++;
+      return success(...args);
+    },
+    null,
+    undefined,
+    undefined,
+    (request) => {
+      if (disableTwo && request?.materialId === 'disabled.material') return undefined;
+      return {
+        adapter: {
+          materialId: 'test.platform.mock',
+          displayName: '测试在线平台',
+          channel: 'mock',
+          maxBytes: null,
+          profileNamespace: 'test.transport.mock',
+          client: (s, req) => new SubmissionClient(s, req),
+          upload: async (_idx, job, d, c) => reportBody(d, job, c, [], [], 'mock-video'),
+        },
+        release() {},
+      };
+    },
+  );
+  try {
+    queue.setSession(session);
+    queue.enqueue(['one', 'two'], 'submit', '05');
+    disableTwo = true;
+    await finish(queue);
+    const one = queue.list().find((j) => j.caseId === 'one' && j.action === 'submit')!;
+    const two = queue.list().find((j) => j.caseId === 'two' && j.action === 'submit')!;
+    assert.equal(two.state, 'failed');
+    assert.match(two.message, /目标提交插件/u);
+    assert.equal(one.state, 'succeeded');
+    assert.equal(submitCalls, 1);
+    assert.equal(uploadCalls, 1);
+  } finally {
+    queue.stop();
+  }
+});

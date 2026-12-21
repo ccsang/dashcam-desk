@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { AI_ENDPOINT_PRESETS, detectAiPreset, PluginKeyGuide } from './plugin-key-guide';
+import { PluginTransportLogin } from './plugin-transport-login';
 import type { PluginConfig, PluginHealth, PluginListItem } from '@/lib/plugins/contracts';
 
 export async function requestPluginApi<T>(path = '', method = 'GET', body?: unknown): Promise<T> {
@@ -64,12 +65,13 @@ export function PluginSettingsForm({
 
   return (
     <form
-      className="space-y-3"
+      className="space-y-4"
       onSubmit={(event) => {
         event.preventDefault();
         void save({ config, secrets: enteredSecrets, configRevision: entry.configRevision });
       }}
     >
+      <PluginTransportLogin entry={entry} />
       {isAiPlugin && (
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 text-sm">

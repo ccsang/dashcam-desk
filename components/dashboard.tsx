@@ -3190,6 +3190,22 @@ function DashboardContent() {
     }
     setDesktopView(view);
   };
+  const openPluginSettingsRef = React.useRef<() => void>(() => {});
+  React.useEffect(() => {
+    openPluginSettingsRef.current = () => {
+      if (!mygo) {
+        setDesktopView('settings');
+        return;
+      }
+      setPluginMarketSeed((prev) => ({ key: prev.key + 1, category: '平台', source: 'all' }));
+      void goToMyGoView('plugins');
+    };
+  });
+  const { registerPluginSettingsOpener } = submissions;
+  React.useEffect(
+    () => registerPluginSettingsOpener(() => openPluginSettingsRef.current()),
+    [registerPluginSettingsOpener],
+  );
   const exportStageText = detachedAllowed ? backgroundJob.stage : exportStage;
   const currentExportError = exportError ?? (!isExporting && backgroundJob &&
     ['failed', 'interrupted'].includes(backgroundJob.status) && backgroundJob.revision === selectedEvent?.review?.revision
@@ -3665,7 +3681,7 @@ function DashboardContent() {
                 ) : null}
               </DialogContent>
             </Dialog>
-            {desktopView==='submissions' ? <><BackgroundExportTasks onOpen={openExportTask}/><SubmissionTasks/></> : null}
+            {desktopView==='submissions' ? <><BackgroundExportTasks className="mb-4" onOpen={openExportTask}/><SubmissionTasks/></> : null}
             {desktopView === 'chain' ? (
               <PluginPedalboardPage
                 initialState={marketState}
@@ -3691,62 +3707,73 @@ function DashboardContent() {
             ) : null}
             {desktopView === 'statistics' ? <React.Suspense fallback={<output className="text-sm text-muted-foreground">载入统计…</output>}><StatisticsPage animateTabs={mygo} selection={statisticsSelection} onSelectionChange={setStatisticsSelection} onFilter={filter => { featureUsed('statistics','drill_down','desktop',{source:'statistics'}); setStatisticsFilter(filter); setLibraryMount(n => n + 1); setDesktopView('exports'); }} /></React.Suspense> : null}
             <section hidden={desktopView !== 'settings'} className="mx-auto w-full max-w-5xl py-2">
-              <div className="grid items-start gap-5 lg:grid-cols-2">
-                <div className="space-y-5">
+              <div className="grid items-start gap-6 lg:grid-cols-2">
+                <div className="space-y-6">
                   <section className="space-y-4 rounded-lg border border-border bg-card p-4">
                     <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">导出材料</h2><Button variant="ghost" size="sm" disabled={settingsBusy} onClick={() => openMigrationDialog('export',outputDirectoryDraft)}>迁移已有材料</Button></div>
-                    <div className="flex flex-wrap gap-2">
-                      <Input aria-label="导出位置" value={outputDirectoryDraft} onChange={event=>setOutputDirectoryDraft(event.target.value)} className="min-w-48 flex-1" />
-                      <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseOutputDirectory()}>选择位置</Button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-sm text-muted-foreground">保存期限</span>
-                      <select aria-label="导出材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={retentionDays?'custom':'forever'} onChange={event=>setRetentionDays(event.target.value==='forever'?'':'30')}>
-                        <option value="forever">永久</option><option value="custom">自定义</option>
-                      </select>
-                      {retentionDays?<><Input aria-label="导出保存天数" type="number" min="1" max="36500" value={retentionDays} onChange={event=>setRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
-                      <Button className="ml-auto" size="sm" disabled={settingsBusy} onClick={()=>void saveOutputDirectory(outputDirectoryDraft)}>保存</Button>
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap gap-2">
+                        <Input aria-label="导出位置" value={outputDirectoryDraft} onChange={event=>setOutputDirectoryDraft(event.target.value)} className="min-w-48 flex-1" />
+                        <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseOutputDirectory()}>选择位置</Button>
+                      </div>
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm text-muted-foreground">保存期限</span>
+                          <select aria-label="导出材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={retentionDays?'custom':'forever'} onChange={event=>setRetentionDays(event.target.value==='forever'?'':'30')}>
+                            <option value="forever">永久</option><option value="custom">自定义</option>
+                          </select>
+                          {retentionDays?<><Input aria-label="导出保存天数" type="number" min="1" max="36500" value={retentionDays} onChange={event=>setRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
+                          <Button className="ml-auto" size="sm" disabled={settingsBusy} onClick={()=>void saveOutputDirectory(outputDirectoryDraft)}>保存</Button>
+                        </div>
+                      </div>
                     </div>
                   </section>
                   <section className="space-y-4 rounded-lg border border-border bg-card p-4">
                     <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-semibold">归档材料</h2><Button variant="ghost" size="sm" disabled={settingsBusy} onClick={()=>openMigrationDialog('archive',archiveDirectoryDraft)}>迁移已有材料</Button></div>
-                    <div className="flex flex-wrap gap-2">
-                      <Input aria-label="归档位置" value={archiveDirectoryDraft} onChange={event=>setArchiveDirectoryDraft(event.target.value)} className="min-w-48 flex-1" />
-                      <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseArchiveDirectory()}>选择位置</Button>
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap gap-2">
+                        <Input aria-label="归档位置" value={archiveDirectoryDraft} onChange={event=>setArchiveDirectoryDraft(event.target.value)} className="min-w-48 flex-1" />
+                        <Button variant="outline" disabled={settingsBusy} onClick={()=>void chooseArchiveDirectory()}>选择位置</Button>
+                      </div>
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm text-muted-foreground">保存期限</span>
+                          <select aria-label="归档材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={archiveRetentionDays?'custom':'forever'} onChange={event=>setArchiveRetentionDays(event.target.value==='forever'?'':'30')}>
+                            <option value="forever">永久</option><option value="custom">自定义</option>
+                          </select>
+                          {archiveRetentionDays?<><Input aria-label="归档保存天数" type="number" min="1" max="36500" value={archiveRetentionDays} onChange={event=>setArchiveRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
+                          <Button className="ml-auto" size="sm" disabled={settingsBusy} onClick={()=>void saveArchiveDirectory(archiveDirectoryDraft)}>保存</Button>
+                        </div>
+                        {archiveRetentionDays?<p className="text-xs text-muted-foreground">到期后删除归档；归档可能是材料的唯一副本。</p>:null}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-sm text-muted-foreground">保存期限</span>
-                      <select aria-label="归档材料保存期限" className="h-9 rounded-md border border-input bg-background px-3 text-sm" value={archiveRetentionDays?'custom':'forever'} onChange={event=>setArchiveRetentionDays(event.target.value==='forever'?'':'30')}>
-                        <option value="forever">永久</option><option value="custom">自定义</option>
-                      </select>
-                      {archiveRetentionDays?<><Input aria-label="归档保存天数" type="number" min="1" max="36500" value={archiveRetentionDays} onChange={event=>setArchiveRetentionDays(event.target.value||'0')} className="w-24"/><span className="text-sm">天</span></>:null}
-                      <Button className="ml-auto" size="sm" disabled={settingsBusy} onClick={()=>void saveArchiveDirectory(archiveDirectoryDraft)}>保存</Button>
-                    </div>
-                    {archiveRetentionDays?<p className="text-xs text-muted-foreground">到期后删除归档；归档可能是材料的唯一副本。</p>:null}
                   </section>
                   {retentionDays || archiveRetentionDays?<p className="text-xs text-muted-foreground">期限从导出或归档当天开始计算，到期后自动清理。</p>:null}
                   {settingsError && !migrationDialog?<p role="alert" className="text-sm text-destructive">{settingsError}</p>:null}
                   {desktopView === 'settings' && !mygo ? <AmapSettings /> : null}
                 </div>
-                <div className="space-y-5">
-                  <section className="space-y-3 rounded-lg border border-border bg-card p-4">
-                    <h2 className="text-sm font-semibold">平台提交登录</h2>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="mr-auto text-sm text-muted-foreground">{submissions.ready ? '已设置登录态（有效期内自动保持）' : '尚未设置登录态'}</span>
-                      <Button variant="outline" size="sm" onClick={submissions.viewToken}>查看 token</Button>
-                      <Button variant="outline" size="sm" onClick={submissions.login}>更新登录</Button>
-                    </div>
-                  </section>
+                <div className="space-y-6">
+                  {mygo ? (
+                    <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
+                      <div className="space-y-1">
+                        <h2 className="text-sm font-semibold">插件设置</h2>
+                        <p className="text-xs text-muted-foreground">提交通道等插件的登录与参数在对应插件中管理</p>
+                      </div>
+                      <Button type="button" variant="outline" size="sm" onClick={() => openPluginSettingsRef.current()}>
+                        打开插件设置
+                      </Button>
+                    </section>
+                  ) : null}
                   <OfflineReporterSettingsCard active={desktopView === 'settings'} />
                   <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
-                    <div>
+                    <div className="space-y-1">
                       <h2 className="text-sm font-semibold">违章与举报类别</h2>
                       <p className="text-xs text-muted-foreground">已载入 {violationCatalog.entries.length} 条违章代码与自定义映射</p>
                     </div>
                     <ViolationCatalogManager catalog={violationCatalog} />
                   </section>
                   <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-4">
-                    <div>
+                    <div className="space-y-1">
                       <h2 className="text-sm font-semibold">初始化引导</h2>
                       <p className="text-xs text-muted-foreground">
                         {onboardingSettings.region === 'shenzhen' ? '深圳' : '全国通用'}

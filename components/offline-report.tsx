@@ -503,10 +503,10 @@ export function OfflineReporterSettingsCard({
   };
 
   return (
-    <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+    <div className="space-y-4 rounded-lg border border-border bg-card p-4">
       <h2 className="text-sm font-semibold">线下举报默认信息</h2>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-name`}>
+        <label className="grid gap-1 text-sm" htmlFor={`${id}-name`}>
           举报人姓名
           <Input
             id={`${id}-name`}
@@ -519,7 +519,7 @@ export function OfflineReporterSettingsCard({
             }
           />
         </label>
-        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-phone`}>
+        <label className="grid gap-1 text-sm" htmlFor={`${id}-phone`}>
           举报人报警电话
           <Input
             id={`${id}-phone`}
@@ -533,7 +533,7 @@ export function OfflineReporterSettingsCard({
             }
           />
         </label>
-        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-region`}>
+        <label className="grid gap-1 text-sm" htmlFor={`${id}-region`}>
           默认地区
           <NativeSelect
             id={`${id}-region`}
@@ -559,7 +559,7 @@ export function OfflineReporterSettingsCard({
             ))}
           </NativeSelect>
         </label>
-        <label className="grid gap-1.5 text-sm" htmlFor={`${id}-channel`}>
+        <label className="grid gap-1 text-sm" htmlFor={`${id}-channel`}>
           默认渠道
           <NativeSelect
             id={`${id}-channel`}
@@ -579,7 +579,7 @@ export function OfflineReporterSettingsCard({
         </label>
         {settings.channel === '其他' ? (
           <label
-            className="grid gap-1.5 text-sm sm:col-span-2"
+            className="grid gap-1 text-sm sm:col-span-2"
             htmlFor={`${id}-custom-channel`}
           >
             自定义举报渠道

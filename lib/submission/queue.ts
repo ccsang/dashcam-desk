@@ -1,4 +1,11 @@
 import { caseSubmissionBlock, submissionBlockMessage } from './case-lock.ts';
+import {
+  PROVIDER_SWITCHED_DURING_CHECK_MESSAGE,
+  SESSION_PROVIDER_SWITCHED_MESSAGE,
+  TARGET_TRANSPORT_ENQUEUE_MESSAGE,
+  TARGET_TRANSPORT_UNAVAILABLE_MESSAGE,
+  type SubmissionTransportRequest,
+} from './transport-target.ts';
 import type { UsageIdentity, UsageOutcome, UsageReason } from '../telemetry/schema.ts';
 import type { PlatformTransport, PlatformTransportClient } from '../plugins/contracts.ts';
 import { resolveReviewedGps } from '../review/gps.ts';
@@ -312,7 +319,7 @@ function scheduledAttempt(job: Pick<SubmissionJob, 'schedule'>) {
 }
 
 interface ReviewSyncOptions {
-  readLocalToken: () => Promise<string>;
+  readLocalToken: (expectedProvider?: string) => Promise<string>;
   canSync?: () => boolean;
   intervalMs?: number;
   onPass?: (result: {
@@ -323,9 +330,11 @@ interface ReviewSyncOptions {
   }) => void;
 }
 
-interface SubmissionTransportLease {
+export interface SubmissionTransportLease {
   adapter: PlatformTransport;
   deadlineMs?: number;
+  pluginId?: string;
+  exclusive?: boolean;
   record?(job: SubmissionJob): void;
   release(): void;
 }
@@ -334,13 +343,15 @@ export class SubmissionQueue {
   private store: SubmissionStore;
   private adapter: SubmissionAdapter;
   private request: typeof fetch;
-  private readonly captureTransport?: (materialId?: string) => SubmissionTransportLease | undefined;
+  private readonly captureTransport?: (request?: SubmissionTransportRequest) => SubmissionTransportLease | undefined;
   private readonly defaultChannel: string;
   private session: SubmissionSession | null = null;
+  private sessionProvider: string | null = null;
   private profile: SubmissionProfile | null = null;
   private discoveredProfile: SubmissionProfile | null = null;
   private profileStore: SubmissionProfileStore | null;
   private verifiedLocalToken: string | null = null;
+  private verifiedLocalProvider: string | null = null;
   private activeTokenVerified = false;
   private running = false;
   private archiveRunning: Promise<void> | null = null;
@@ -363,7 +374,7 @@ export class SubmissionQueue {
     profileStore: SubmissionProfileStore | null = null,
     onScheduledIssue?: (issue: ScheduledSubmissionIssue) => void,
     onTransition?: (job: SubmissionJob, previous?: SubmissionJob, reason?: UsageReason) => void,
-    captureTransport?: (materialId?: string) => SubmissionTransportLease | undefined,
+    captureTransport?: (request?: SubmissionTransportRequest) => SubmissionTransportLease | undefined,
     defaultChannel = 'online',
   ) {
     this.store = store;
@@ -376,6 +387,9 @@ export class SubmissionQueue {
     this.defaultChannel = defaultChannel;
     const savedSession = profileStore?.loadSession?.() ?? null;
     this.session = savedSession;
+    this.sessionProvider = savedSession
+      ? (profileStore?.loadSessionProvider?.() ?? null)
+      : null;
     this.profile =
       (savedSession ? submissionProfile(savedSession) : null) ??
       profileStore?.load() ??
@@ -468,12 +482,82 @@ export class SubmissionQueue {
     lease?.release();
     return Boolean(lease);
   }
-  transportChanged() {queueMicrotask(() => void this.drain());}
-  private async checkTransportSession(session: Pick<SubmissionSession, 'token'> | null) {
+  private transportRequest(
+    job: Pick<SubmissionJob, 'id' | 'caseId' | 'exportId' | 'reconciles'>,
+  ): SubmissionTransportRequest {
+    return {
+      jobId: job.id,
+      caseId: job.caseId,
+      exportId: job.exportId,
+      reconciles: job.reconciles,
+      materialId: this.adapter.materialId?.(job.caseId),
+    };
+  }
+  private loginProviderId(): string | undefined {
     const lease = this.captureTransport?.();
-    if (this.captureTransport && !lease) return {status: 'unknown' as const, message: '平台提交插件已停用。', checkedAt: new Date().toISOString()};
-    try {return await checkSubmissionSession(session, this.request, lease ? (session, request) => lease.adapter.client(session, request) : undefined);}
-    finally {lease?.release();}
+    const id = lease?.pluginId;
+    lease?.release();
+    return id;
+  }
+  private enforceSessionProvider() {
+    if (!this.session || !this.captureTransport) return;
+    const lease = this.captureTransport();
+    if (!lease) return;
+    const id = lease.pluginId;
+    const exclusive = lease.exclusive;
+    lease.release();
+    if (!id || this.sessionProvider === id) return;
+    if (this.sessionProvider === null && exclusive) {
+      this.sessionProvider = id;
+      this.profileStore?.saveSession?.(this.session, id);
+      return;
+    }
+    this.pauseForTokenRefresh(SESSION_PROVIDER_SWITCHED_MESSAGE);
+  }
+  transportChanged() {
+    this.enforceSessionProvider();
+    queueMicrotask(() => void this.drain());
+  }
+  private async checkTransportSession(
+    session: Pick<SubmissionSession, 'token'> | null,
+    expectedProvider?: string,
+  ) {
+    const lease = this.captureTransport?.();
+    if (this.captureTransport && !lease) {
+      return {
+        status: 'unknown' as const,
+        message: '平台提交插件已停用。',
+        checkedAt: new Date().toISOString(),
+        providerId: undefined as string | undefined,
+      };
+    }
+    if (expectedProvider !== undefined && lease?.pluginId && lease.pluginId !== expectedProvider) {
+      lease.release();
+      return {
+        status: 'unknown' as const,
+        message: PROVIDER_SWITCHED_DURING_CHECK_MESSAGE,
+        checkedAt: new Date().toISOString(),
+        providerId: undefined as string | undefined,
+      };
+    }
+    try {
+      const result = await checkSubmissionSession(
+        session,
+        this.request,
+        lease ? (s, req) => lease.adapter.client(s, req) : undefined,
+      );
+      if (lease?.pluginId && this.loginProviderId() !== lease.pluginId) {
+        return {
+          ...result,
+          status: 'unknown' as const,
+          message: PROVIDER_SWITCHED_DURING_CHECK_MESSAGE,
+          providerId: undefined as string | undefined,
+        };
+      }
+      return { ...result, providerId: lease?.pluginId };
+    } finally {
+      lease?.release();
+    }
   }
   private deadline(eventTime: string | null) {
     const lease = this.captureTransport?.();
@@ -492,8 +576,10 @@ export class SubmissionQueue {
         };
   }
   auth() {
+    this.enforceSessionProvider();
     return {
       ready: Boolean(this.session),
+      providerId: this.sessionProvider,
       profileReady: Boolean(this.profile),
       queryReady: Boolean(this.session),
       profilePreview: this.profile ? maskProfilePreview(this.profile) : null,
@@ -507,13 +593,16 @@ export class SubmissionQueue {
   }
   /** Only the explicit token viewer uses this; ordinary auth/status responses stay secret-free. */
   tokenForDisplay(): string | null {
+    this.enforceSessionProvider();
     return this.session?.token ?? null;
   }
   async checkSession(
     value?: unknown,
     tokenOverride?: unknown,
     source: 'preferred' | 'manual' | 'local' = 'preferred',
+    expectedProvider?: string,
   ) {
+    this.enforceSessionProvider();
     const generation = this.authGeneration;
     let session =
       value === undefined ? this.session : parseSubmissionSession(value);
@@ -534,12 +623,17 @@ export class SubmissionQueue {
         (sameOwner && this.activeTokenVerified ? this.session!.token : null);
       if (preferred) session = { ...session, token: preferred };
     }
-    const result = await this.checkTransportSession(session);
+    const expected =
+      source === 'local'
+        ? (expectedProvider ?? this.verifiedLocalProvider ?? undefined)
+        : expectedProvider;
+    const result = await this.checkTransportSession(session, expected);
     if (generation !== this.authGeneration)
       return {
         ...result,
         status: 'unknown' as const,
         message: '检查期间登录信息已变更，请重新检查。',
+        providerId: undefined,
       };
     return result;
   }
@@ -553,9 +647,10 @@ export class SubmissionQueue {
     this.profileStore?.save(profile);
     this.profile = profile;
   }
-  async checkLocalToken(token: string, rawUserInfo?: unknown) {
+  async checkLocalToken(token: string, rawUserInfo?: unknown, expectedProvider?: string) {
     const sequence = ++this.localCheckSequence;
     this.verifiedLocalToken = null;
+    this.verifiedLocalProvider = null;
     this.discoveredProfile = null;
     const generation = this.authGeneration;
     const validToken = this.validateToken(token);
@@ -573,7 +668,7 @@ export class SubmissionQueue {
         candidateProfile = null;
       }
     }
-    const result = await this.checkTransportSession({ token: validToken });
+    const result = await this.checkTransportSession({ token: validToken }, expectedProvider);
     if (
       generation !== this.authGeneration ||
       sequence !== this.localCheckSequence
@@ -588,6 +683,7 @@ export class SubmissionQueue {
       };
     if (result.status === 'valid') {
       this.verifiedLocalToken = validToken;
+      this.verifiedLocalProvider = result.providerId ?? null;
       this.discoveredProfile = candidateProfile;
     }
     const previewSource = this.discoveredProfile ?? this.profile;
@@ -600,6 +696,7 @@ export class SubmissionQueue {
   }
   discardLocalToken() {
     this.verifiedLocalToken = null;
+    this.verifiedLocalProvider = null;
     this.discoveredProfile = null;
     this.localCheckSequence++;
   }
@@ -610,13 +707,15 @@ export class SubmissionQueue {
       this.discoveredProfile;
     if (!profile)
       throw Error('仅有 token 无法填写举报人资料，请先粘贴完整登录响应。');
+    const usesLocal = value === undefined;
     const token = this.validateToken(value ?? this.verifiedLocalToken);
+    const expected = usesLocal ? (this.verifiedLocalProvider ?? undefined) : undefined;
     const generation = this.authGeneration;
-    const result = await this.checkTransportSession({ token });
+    const result = await this.checkTransportSession({ token }, expected);
     if (generation !== this.authGeneration)
       throw Error('检查期间登录信息已变更，请重试。');
     if (result.status !== 'valid') throw Error(result.message);
-    this.setSession({ ...profile, token }, token);
+    this.setSession({ ...profile, token }, token, false, 'preferred', result.providerId);
     this.activeTokenVerified = true;
     return result;
   }
@@ -625,6 +724,7 @@ export class SubmissionQueue {
     tokenOverride?: unknown,
     useLocalToken = false,
     source: 'preferred' | 'manual' = 'preferred',
+    provider?: string,
   ) {
     const parsed = parseSubmissionSession(value);
     if (useLocalToken && tokenOverride !== undefined)
@@ -642,10 +742,18 @@ export class SubmissionQueue {
               (sameOwner && this.activeTokenVerified
                 ? this.session!.token
                 : parsed.token));
+    const current = this.loginProviderId();
+    const usesLocal =
+      selectedToken === this.verifiedLocalToken && this.verifiedLocalToken !== null;
+    const owner =
+      provider ?? (usesLocal ? (this.verifiedLocalProvider ?? undefined) : current);
+    if (current !== undefined && owner !== current) {
+      throw Error(PROVIDER_SWITCHED_DURING_CHECK_MESSAGE);
+    }
     const session = { ...parsed, token: selectedToken };
     const profile = submissionProfile(session);
     this.profileStore?.save(profile);
-    this.profileStore?.saveSession?.(session);
+    this.profileStore?.saveSession?.(session, owner);
     this.profile = profile;
     this.activeTokenVerified =
       source !== 'manual' &&
@@ -653,16 +761,18 @@ export class SubmissionQueue {
       (Boolean(this.verifiedLocalToken) ||
         Boolean(sameOwner && this.activeTokenVerified));
     this.session = session;
+    this.sessionProvider = owner ?? null;
     this.verifiedLocalToken = null;
+    this.verifiedLocalProvider = null;
     this.authGeneration++;
     this.scheduledAuthCheckedAt = -Infinity;
     for (const job of this.list().filter((j) => j.state === 'auth_required')) {
-      const owner = sessionOwner(session);
-      if (!job.owner || job.owner === owner)
+      const accountOwner = sessionOwner(session);
+      if (!job.owner || job.owner === accountOwner)
         this.update(job, {
           state: 'queued',
           message: this.waitingMessage(job),
-          ...(job.schedule ? { owner } : {}),
+          ...(job.schedule ? { owner: accountOwner } : {}),
         });
     }
     if (this.reviewSync) this.reviewSyncDue = true;
@@ -671,10 +781,12 @@ export class SubmissionQueue {
   clearSession() {
     this.reviewSyncController?.abort();
     this.session = null;
+    this.sessionProvider = null;
     this.profile = null;
     this.discoveredProfile = null;
     this.profileStore?.clear();
     this.verifiedLocalToken = null;
+    this.verifiedLocalProvider = null;
     this.activeTokenVerified = false;
     this.authGeneration++;
     for (const job of this.list().filter((j) => j.state === 'queued'))
@@ -686,8 +798,10 @@ export class SubmissionQueue {
   pauseForTokenRefresh(message = '等待微信写入新的登录态') {
     this.reviewSyncController?.abort();
     this.session = null;
+    this.sessionProvider = null;
     this.profileStore?.clearSession?.();
     this.verifiedLocalToken = null;
+    this.verifiedLocalProvider = null;
     this.activeTokenVerified = false;
     this.authGeneration++;
     for (const job of this.list().filter((j) => j.state === 'queued'))
@@ -756,6 +870,7 @@ export class SubmissionQueue {
     )
       throw Error('请选择 1–100 个案件。');
     if (action !== 'submit' && action !== 'sync') throw Error('任务类型无效。');
+    this.enforceSessionProvider();
     if (!this.transportAvailable()) throw Error('平台提交插件已停用，队列已暂停。');
     if (action !== 'submit' && scheduledAt !== undefined) throw Error('仅举报提交支持预约。');
     const now = Date.now();
@@ -821,6 +936,18 @@ export class SubmissionQueue {
         throw Error('该版本已提交或结果待核对，请同步状态，勿重复提交。');
       if (action === 'sync' && previous && previous.fingerprint !== fingerprint)
         throw Error('案件已修改，请从原提交任务同步其历史版本。');
+      if (this.captureTransport) {
+        const probe = this.captureTransport({
+          caseId,
+          exportId: snapshot.exportId,
+          reconciles: action === 'sync' ? previous?.id : undefined,
+          materialId: this.adapter.materialId?.(caseId),
+        });
+        if (!probe) {
+          throw Error(`${snapshot.draft.fields.plate}：${TARGET_TRANSPORT_ENQUEUE_MESSAGE}`);
+        }
+        probe.release();
+      }
       const specialPlate = plateFormatHint(snapshot.draft.fields.plate);
       if (action === 'submit' && specialPlate)
         throw Error(
@@ -930,6 +1057,10 @@ export class SubmissionQueue {
     const created = jobs.filter((job) => !existing.some((previous) => previous.id === job.id));
     if (this.store.saveAutomaticSubmissions) this.store.saveAutomaticSubmissions(created);
     else for (const job of created) this.store.saveAutomaticSubmission(job);
+    for (const job of created) {
+      const lease = this.captureTransport?.(this.transportRequest(job));
+      try { lease?.record?.(job); } finally { lease?.release(); }
+    }
     for (const job of created) {this.observeTransition(job);this.notifyScheduledIssue(job);}
     this.kick();
     return jobs;
@@ -1026,6 +1157,8 @@ export class SubmissionQueue {
         reportCandidateCount: undefined,
       };
       this.store.saveAutomaticSubmission(next);
+      const freezeLease = this.captureTransport?.(this.transportRequest(next));
+      try { freezeLease?.record?.(next); } finally { freezeLease?.release(); }
       this.observeTransition(next);
       this.kick();
       return next;
@@ -1289,6 +1422,7 @@ export class SubmissionQueue {
     const reportList = new RemoteReportList();
     try {
       while (!this.stopped) {
+        this.enforceSessionProvider();
         const session = this.session;
         const now = Date.now();
         const jobs = this.list();
@@ -1355,8 +1489,19 @@ export class SubmissionQueue {
           continue;
         }
         this.update(job, { owner });
-        const lease = this.captureTransport?.(this.adapter.materialId?.(job.caseId));
-        if (!lease) break;
+        const lease = this.captureTransport?.(this.transportRequest(job));
+        if (!lease) {
+          if (this.transportAvailable()) {
+            this.update(job, { state: 'failed', message: TARGET_TRANSPORT_UNAVAILABLE_MESSAGE });
+            continue;
+          }
+          break;
+        }
+        if (lease.pluginId && lease.pluginId !== this.sessionProvider) {
+          lease.release();
+          this.pauseForTokenRefresh(SESSION_PROVIDER_SWITCHED_MESSAGE);
+          continue;
+        }
         const client = lease.adapter.client(session, this.request);
         try {
           lease?.record?.(job);
@@ -1579,10 +1724,11 @@ export class SubmissionQueue {
       reportEvidence: previous?.reportEvidence ?? original?.reportEvidence,
       reconciles: original?.id,
     };
-    return { job, waiting, earliestReportTime };
+    return { job, waiting, earliestReportTime, source: bound ?? original ?? waiting };
   }
 
   private async syncPendingReviews() {
+    this.enforceSessionProvider();
     const options = this.reviewSync;
     const profile = this.profile;
     if (!options || !profile || options.canSync?.() === false) return;
@@ -1635,7 +1781,7 @@ export class SubmissionQueue {
       // submit queue still goes through the explicit login flow.
       const session = originalSession ?? {
         ...profile,
-        token: this.validateToken(await options.readLocalToken()),
+        token: this.validateToken(await options.readLocalToken(lease.pluginId)),
       };
       const request: typeof fetch = (input, init) => {
         if (!current()) return Promise.reject(Error('后台同步已暂停'));
@@ -1647,7 +1793,23 @@ export class SubmissionQueue {
       const client = lease.adapter.client(session, request);
       for (const plan of plans) {
         if (!current()) return;
-        const { job, waiting, earliestReportTime } = plan;
+        const { job, waiting, earliestReportTime, source } = plan;
+        if (lease.pluginId) {
+          const own = this.captureTransport?.(
+            source
+              ? {
+                  jobId: source.id,
+                  caseId: job.caseId,
+                  exportId: job.exportId,
+                  reconciles: source.reconciles ?? job.reconciles,
+                  materialId: this.adapter.materialId?.(job.caseId),
+                }
+              : { caseId: job.caseId, exportId: job.exportId },
+          );
+          const same = own?.pluginId === lease.pluginId;
+          own?.release();
+          if (!same) continue;
+        }
         if (!job.remoteId && (!listAvailable || ambiguous.has(plan))) continue;
         counts.checked++;
         try {
@@ -1712,6 +1874,7 @@ export class SubmissionQueue {
             matchMethod,
             submittedAt: job.submittedAt ?? reportedAt?.toISOString() ?? new Date().toISOString(),
           }, !waiting);
+          lease.record?.(job);
           claimed.set(patch.remoteId, key);
           counts.updated++;
         } catch (error) {

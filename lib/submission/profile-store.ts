@@ -42,7 +42,8 @@ export interface SubmissionProfileStore {
   save(profile: SubmissionProfile): void;
   clear(): void;
   loadSession?(): SubmissionSession | null;
-  saveSession?(session: SubmissionSession): void;
+  loadSessionProvider?(): string | null;
+  saveSession?(session: SubmissionSession, provider?: string): void;
   clearSession?(): void;
 }
 
@@ -129,9 +130,29 @@ export class LocalSubmissionProfileStore implements SubmissionProfileStore {
       return null;
     }
   }
-  saveSession(session: SubmissionSession): void {
+  loadSessionProvider(): string | null {
+    try {
+      const record = readPrivateRecord(this.sessionPath, 32_768) as {
+        version?: unknown;
+        provider?: unknown;
+      } | null;
+      if (!record || record.version !== 1) return null;
+      return typeof record.provider === 'string' &&
+        record.provider.length <= 100 &&
+        /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/u.test(record.provider)
+        ? record.provider
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  saveSession(session: SubmissionSession, provider?: string): void {
     const parsed = parseSubmissionSession(session);
-    writePrivateRecord(this.sessionPath, { version: 1, session: parsed });
+    writePrivateRecord(this.sessionPath, {
+      version: 1,
+      session: parsed,
+      ...(provider ? { provider } : {}),
+    });
   }
   clearSession(): void {
     rmSync(this.sessionPath, { force: true });

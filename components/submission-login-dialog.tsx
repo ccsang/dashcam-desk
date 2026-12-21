@@ -12,6 +12,7 @@ import { Button } from './ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogHeader,
   DialogTitle,
   DialogDescription,
 } from './ui/dialog';
@@ -244,17 +245,19 @@ export function SubmissionLoginDialog({
       }}
     >
       <DialogContent className="max-h-[85vh] overflow-x-hidden overflow-y-auto sm:max-w-md">
-        <DialogTitle>
-          {transportOnboarding?.displayName
-            ? `${transportOnboarding.displayName}登录`
-            : '平台提交登录'}
-        </DialogTitle>
-        <DialogDescription>
-          读取一次后有效登录态将保存于本机，失效前无需重复读取。
-        </DialogDescription>
+        <DialogHeader>
+          <DialogTitle>
+            {transportOnboarding?.displayName
+              ? `${transportOnboarding.displayName}登录`
+              : '平台提交登录'}
+          </DialogTitle>
+          <DialogDescription>
+            读取一次后有效登录态将保存于本机，失效前无需重复读取。
+          </DialogDescription>
+        </DialogHeader>
 
         {authReady ? (
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/35 bg-emerald-500/5 px-3 py-2.5 text-xs">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/35 bg-emerald-500/5 px-3 py-2 text-xs">
             <div className="flex min-w-0 items-center gap-2">
               <ShieldCheck className="size-4 shrink-0 text-emerald-600" />
               <div className="min-w-0">
@@ -393,7 +396,7 @@ export function SubmissionLoginDialog({
           <summary className="cursor-pointer font-medium text-foreground">
             未读到？查看操作步骤与微信目录
           </summary>
-          <div className="mt-2.5 min-w-0 space-y-2.5">
+          <div className="mt-2 min-w-0 space-y-2">
             <ol className="list-decimal space-y-1 pl-4 leading-relaxed">
               {prereqSteps.map((item, idx) => (
                 <li key={idx} className="break-words">
@@ -403,7 +406,7 @@ export function SubmissionLoginDialog({
               ))}
             </ol>
             {pathHints.map((hint, idx) => (
-              <div key={idx} className="flex min-w-0 items-start gap-1.5">
+              <div key={idx} className="flex min-w-0 items-start gap-2">
                 <code className="min-w-0 flex-1 break-all whitespace-normal rounded bg-muted px-2 py-1 font-mono text-[11px] leading-relaxed">
                   {hint.path}
                 </code>
@@ -426,7 +429,7 @@ export function SubmissionLoginDialog({
           <summary className="cursor-pointer font-medium text-foreground">
             手动输入 Token / JSON
           </summary>
-          <div className="mt-2.5 space-y-2.5">
+          <div className="mt-2 space-y-2">
             <Input
               id="submission-token"
               type="password"
@@ -467,7 +470,7 @@ export function SubmissionLoginDialog({
           </div>
         </details>
 
-        <div className="flex items-center justify-between border-t pt-3">
+        <div className="flex items-center justify-between border-t pt-4">
           <Button
             type="button"
             variant="ghost"

@@ -5,6 +5,7 @@ import { Button } from './ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogHeader,
   DialogTitle,
   DialogDescription,
 } from './ui/dialog';
@@ -90,10 +91,12 @@ export function SubmissionTokenViewer({ onClose }: { onClose: () => void }) {
       }}
     >
       <DialogContent className="sm:max-w-md">
-        <DialogTitle>平台提交 token</DialogTitle>
-        <DialogDescription>
-          查看客户端当前使用的 token，或由提交插件读取本机记录。
-        </DialogDescription>
+        <DialogHeader>
+          <DialogTitle>平台提交 token</DialogTitle>
+          <DialogDescription>
+            查看客户端当前使用的 token，或由提交插件读取本机记录。
+          </DialogDescription>
+        </DialogHeader>
         <Tabs
           value={source}
           onValueChange={(next) =>

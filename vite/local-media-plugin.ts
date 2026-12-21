@@ -1,7 +1,7 @@
 import { GeoRouter } from '../lib/plugins/geo-router.ts';
 import { PlateRecognitionCoordinator } from '../lib/plugins/plate-coordinator.ts';
 import { amapPluginId, amapSecretSlot } from '../lib/plugins/legacy-geo.ts';
-import type { SourceDevice, PluginRef, DesktopExtensionPoint, LocalTokenReadResult, EventAnchorDetector } from '../lib/plugins/contracts.ts';
+import type { CasePlugins, SourceDevice, PluginRef, DesktopExtensionPoint, LocalTokenReadResult, EventAnchorDetector } from '../lib/plugins/contracts.ts';
 import { verifyLocalTokenCandidates } from '../lib/submission/local-token-candidates.ts';
 import { photoAnchorId, photoAnchorDetector } from '../plugins/builtin/anchor-photo/index.ts';
 import { ONBOARDING_PREFERENCE_KEY, readOnboardingSettings } from '../lib/onboarding/settings.ts';
@@ -28,6 +28,15 @@ import {
   type OfflineReporterSettings,
 } from '../lib/export/case-summary.ts';
 import {SubmissionQueue,localSubmissionAdapter} from '../lib/submission/queue.ts';
+import {
+  PROVIDER_SWITCHED_DURING_CHECK_MESSAGE,
+  type SubmissionTransportTarget,
+} from '../lib/submission/transport-target.ts';
+import {
+  createTransportCapture,
+  localReadEntry,
+  loginEntry,
+} from '../lib/submission/transport-capture.ts';
 import {sendScheduledSubmissionNotice} from '../lib/submission/desktop-notice.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readViolationCatalog, parseViolationCatalog, serializeViolationCatalog, violationCatalogKey } from '../lib/review/violation-catalog.ts';
@@ -1024,6 +1033,38 @@ export function installRoutes(
     exportProgress.set(caseId, {job, completion});
     return {job, completion};
   }
+  const transportCapture = plugins
+    ? createTransportCapture({
+        capture: () => {
+          const { snapshot, release } = plugins.capture();
+          return {
+            transports: snapshot.providers('platform.transport@1'),
+            materials: snapshot.providers('platform.material@1'),
+            release,
+          };
+        },
+        defaultMaterialId: () => plugins.defaultBindings()['platform.material@1'],
+        taskTransportId: (jobId) => plugins.submissionPlugins(jobId)?.transport?.id,
+        exportSnapshot: (caseId, exportId) => {
+          const stored = index.getHistoryCase(caseId)?.summary?._plugins as
+            | (CasePlugins & { exportId?: string })
+            | undefined;
+          if (!stored?.exportId) return undefined;
+          if (stored.exportId !== exportId) return 'unknown';
+          if (!stored.transport && !stored.material) return undefined;
+          return {
+            transportId: stored.transport?.id,
+            materialId: stored.material?.id,
+          };
+        },
+        recordJob: (job, material, transport) => {
+          const row = index.getHistoryCase(job.caseId);
+          const stored = row?.summary?._plugins as { exportId?: string } | undefined;
+          const frozen = stored?.exportId === job.exportId ? stored : plugins.casePlugins(job.caseId);
+          plugins.bindSubmission(job.id, { ...frozen, material, transport });
+        },
+      })
+    : undefined;
   const submissions=new SubmissionQueue(index,localSubmissionAdapter(index,async(caseId,onProgress)=>{
     const review = confirmedReview(caseId);
     const active = exportProgress.get(caseId);
@@ -1034,20 +1075,8 @@ export function installRoutes(
     const {completion} = startReviewedExport(review, randomUUID(), false, {onProgress:stage => onProgress(2,stage)});
     return (await completion).caseId;
   }),options.submissionRequest ?? fetch,new LocalSubmissionProfileStore(options.submissionProfilePath),
-    options.desktopToken ? sendScheduledSubmissionNotice : undefined, observeSubmission, plugins && ((materialId?: string) => {
-      const {snapshot, release} = plugins.capture();
-      const transports = snapshot.providers('platform.transport@1');
-      const targetMaterialId = materialId ?? plugins.defaultBindings()['platform.material@1'];
-      const transport = (targetMaterialId ? transports.find(entry => entry.capability.materialId === targetMaterialId) : undefined) ?? transports[0];
-      if (!transport) {release(); return undefined;}
-      const material = snapshot.providers('platform.material@1').find(entry => entry.ref.id === transport.capability.materialId);
-      return {adapter: transport.capability, deadlineMs: material?.capability.deadlineMs, release, record(job) {
-        const row = index.getHistoryCase(job.caseId);
-        const stored = row?.summary?._plugins as {exportId?: string} | undefined;
-        const frozen = stored?.exportId === job.exportId ? stored : plugins.casePlugins(job.caseId);
-        plugins.bindSubmission(job.id, {...frozen, material: material?.ref, transport: transport.ref});
-      }};
-    }));
+    options.desktopToken ? sendScheduledSubmissionNotice : undefined, observeSubmission,
+    transportCapture ? (request) => transportCapture.capture(request) : undefined);
   let storageMaintenance = false;
   let transferProgress: (TransferProgress & {kind:'export'|'archive'; running:boolean}) | null = null;
   const storageIdle = () => !hasActiveArchiveOperations() && !index.listExportJobs().some(job => job.running) &&
@@ -1068,10 +1097,10 @@ export function installRoutes(
     if (!plugins) return null;
     const { snapshot, release } = plugins.capture();
     try {
-      const targetId = plugins.defaultBindings()['platform.material@1'];
-      const transports = snapshot.providers('platform.transport@1');
-      const entry = (targetId ? transports.find(item => item.capability.materialId === targetId) : undefined)
-        ?? transports[0];
+      const entry = loginEntry(
+        snapshot.providers('platform.transport@1'),
+        plugins.defaultBindings()['platform.material@1'],
+      );
       if (!entry) return null;
       return {
         pluginId: entry.ref.id,
@@ -1084,20 +1113,46 @@ export function installRoutes(
       release();
     }
   };
-  const readLocalTransportRecord = async (profilesRootOverride?: string): Promise<LocalTokenReadResult> => {
+  const submissionTransportTargets = (): Record<string, SubmissionTransportTarget> => {
+    if (!transportCapture) return {};
+    const authJobs = submissions.list().filter(job => job.state === 'auth_required');
+    if (!authJobs.length) return {};
+    return Object.fromEntries(authJobs.map(job => [
+      job.id,
+      transportCapture.target({
+        jobId: job.id,
+        caseId: job.caseId,
+        exportId: job.exportId,
+        reconciles: job.reconciles,
+        materialId: index.getReview(job.caseId)?.draft.targetPlatformId,
+      }),
+    ]));
+  };
+  const readLocalTransportRecord = async (
+    profilesRootOverride?: string,
+    expectedProvider?: string,
+  ): Promise<LocalTokenReadResult & { providerId: string }> => {
     if (!plugins) throw new Error('尚未加载插件服务，请手动输入登录态。');
     const targetRoot = profilesRootOverride ?? customCredentialProfilesRoot;
     if (targetRoot) await assertDesktopTestPath(targetRoot);
     const { snapshot, release } = plugins.capture();
+    let providerId: string;
+    let rec: LocalTokenReadResult;
     try {
-      const targetId = plugins.defaultBindings()['platform.material@1'];
-      const transports = snapshot.providers('platform.transport@1');
-      const entry = (targetId ? transports.find(item => item.capability.materialId === targetId && item.capability.readLocalToken) : undefined)
-        ?? transports.find(item => item.capability.readLocalToken);
-      if (!entry?.capability.readLocalToken) throw new Error('当前提交插件不支持自动读取本机登录态，请手动输入。');
-      let rec: LocalTokenReadResult;
+      const selected = localReadEntry(
+        snapshot.providers('platform.transport@1'),
+        plugins.defaultBindings()['platform.material@1'],
+        expectedProvider,
+      );
+      if ('error' in selected) {
+        if (selected.error === 'switched') {
+          throw new HttpError(409, 'transport_switched', PROVIDER_SWITCHED_DURING_CHECK_MESSAGE);
+        }
+        throw new Error('当前提交插件不支持自动读取本机登录态，请手动输入。');
+      }
+      providerId = selected.entry.ref.id;
       try {
-        rec = await entry.capability.readLocalToken(targetRoot ? { profilesRoot: targetRoot } : undefined);
+        rec = await selected.entry.capability.readLocalToken!(targetRoot ? { profilesRoot: targetRoot } : undefined);
       } catch (error) {
         const message = error instanceof Error ? error.message : '读取本机登录态失败。';
         if (/PermissionError|denied access/iu.test(message)) {
@@ -1105,14 +1160,26 @@ export function installRoutes(
         }
         throw error;
       }
-      if (profilesRootOverride) customCredentialProfilesRoot = profilesRootOverride;
-      return rec;
     } finally {
       release();
     }
+    const verify = plugins.capture();
+    try {
+      const current = loginEntry(
+        verify.snapshot.providers('platform.transport@1'),
+        plugins.defaultBindings()['platform.material@1'],
+      );
+      if (current?.ref.id !== providerId) {
+        throw new HttpError(409, 'transport_switched', PROVIDER_SWITCHED_DURING_CHECK_MESSAGE);
+      }
+    } finally {
+      verify.release();
+    }
+    if (profilesRootOverride) customCredentialProfilesRoot = profilesRootOverride;
+    return { ...rec, providerId };
   };
-  const readLocalTransportToken = async (): Promise<string> => {
-    const rec = await readLocalTransportRecord();
+  const readLocalTransportToken = async (expectedProvider?: string): Promise<string> => {
+    const rec = await readLocalTransportRecord(undefined, expectedProvider);
     if (rec.status !== 'found' || !rec.token) {
       throw new Error(rec.message || (rec.status === 'deleted' ? '本机登录态已被清除，请重新登录后读取。' : '尚未检测到本机登录态。'));
     }
@@ -1126,7 +1193,7 @@ export function installRoutes(
         return { code: 'submission_error', message: rec.message || (rec.status === 'deleted' ? '本机登录态已被清除，请重新登录后读取。' : '尚未检测到本机登录态。') };
       }
       const verified = await verifyLocalTokenCandidates(rec, (token, userInfo) =>
-        submissions.checkLocalToken(token, userInfo),
+        submissions.checkLocalToken(token, userInfo, rec.providerId),
       );
       if (!verified) {
         submissions.discardLocalToken();
@@ -1141,20 +1208,24 @@ export function installRoutes(
       };
     }
   };
+  let monitorProvider: string | undefined;
   const tokenMonitor = new LocalTokenMonitor(
     async () => {
       try {
-        const token = await readLocalTransportToken();
-        return [{ token, sequence: Date.now(), profile: 'active' }];
+        const rec = await readLocalTransportRecord();
+        if (rec.status !== 'found' || !rec.token) return [];
+        monitorProvider = rec.providerId;
+        return [{ token: rec.token, sequence: Date.now(), profile: 'active' }];
       } catch {
+        monitorProvider = undefined;
         return [];
       }
     },
-    token => submissions.checkLocalToken(token),
+    token => submissions.checkLocalToken(token, undefined, monitorProvider),
   );
   if (!isDesktopTest()) {
     submissions.startReviewSync({
-      readLocalToken: readLocalTransportToken,
+      readLocalToken: expected => readLocalTransportToken(expected),
       canSync: () => !storageMaintenance && submissions.transportAvailable(),
       onPass:result=>recordUsageOutcome('service_result','desktop',undefined,{
         feature:'submission',action:'remote_sync',trigger:'automatic',...result,
@@ -1403,7 +1474,7 @@ export function installRoutes(
       if(request.headers.origin && request.headers.origin!==`http://${request.headers.host}`){sendJson(response,403,{error:{message:'不允许跨站提交请求。'}});return;}
       void(async()=>{
         const path=url.pathname;
-        if(path==='/api/local/submission-queue'&&method==='GET')return {jobs:submissions.list(),archiveJobs:manualArchives.list(),archiveProgressDismissals:manualArchives.progressDismissals(),auth:submissions.auth(),transportAvailable:submissions.transportAvailable(),transportOnboarding:activeTransportOnboarding(),tokenWatch:tokenMonitor.status()};
+        if(path==='/api/local/submission-queue'&&method==='GET')return {jobs:submissions.list(),archiveJobs:manualArchives.list(),archiveProgressDismissals:manualArchives.progressDismissals(),auth:submissions.auth(),transportAvailable:submissions.transportAvailable(),transportOnboarding:activeTransportOnboarding(),transportTargets:submissionTransportTargets(),tokenWatch:tokenMonitor.status()};
         if(path==='/api/local/submission-queue/session'&&method==='DELETE'){submissions.clearSession();return {ok:true};}
         if(method!=='POST')throw new HttpError(405,'method_not_allowed','不支持的操作。');
         const body=recordBody(await readJsonBody(request)) as Record<string,unknown>;
@@ -1422,7 +1493,10 @@ export function installRoutes(
           const { snapshot, release } = plugins.capture();
           let result: { removed: number };
           try {
-            const entry = snapshot.providers('platform.transport@1').find(item => item.capability.clearLocalToken);
+            const entry = loginEntry(
+              snapshot.providers('platform.transport@1'),
+              plugins.defaultBindings()['platform.material@1'],
+            );
             if (!entry?.capability.clearLocalToken) throw new HttpError(409, 'transport_unsupported', '当前提交插件不支持清理本机登录态。');
             result = await entry.capability.clearLocalToken(customCredentialProfilesRoot ? { profilesRoot: customCredentialProfilesRoot } : undefined);
           } finally { release(); }
@@ -1443,7 +1517,7 @@ export function installRoutes(
           try {
             const rec=await readLocalTransportRecord(requestedRoot);
             const verified=rec.status==='found'
-              ? await verifyLocalTokenCandidates(rec,(token,userInfo)=>submissions.checkLocalToken(token,userInfo))
+              ? await verifyLocalTokenCandidates(rec,(token,userInfo)=>submissions.checkLocalToken(token,userInfo,rec.providerId))
               : null;
             if(rec.status!=='found'||!verified){
               submissions.discardLocalToken();
@@ -1491,7 +1565,7 @@ export function installRoutes(
             submissions.saveProfile(body.session);
             return {ok:false,profileSaved:true,check,localReadProblem:localReadError?.message??null,localReadError};
           }
-          submissions.setSession(body.session,body.token,useLocal,useLocal?'preferred':'manual');
+          submissions.setSession(body.session,body.token,useLocal,useLocal?'preferred':'manual',check.providerId);
           return {ok:true,check};
         }
         if (path==='/api/local/submission-queue/archive/preview') {

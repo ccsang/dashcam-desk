@@ -4,6 +4,7 @@ import type {
 } from '../history/archive-queue';
 import type { SessionCheckResult, SessionProfilePreview } from './check-session';
 import type { TransportOnboardingSpec } from '../plugins/contracts';
+import type { SubmissionTransportTarget } from './transport-target';
 import type { TokenWatchState } from './local-token-monitor';
 import type { SubmissionJob } from './types';
 import type { PlatformViolationType } from './catalog';
@@ -43,7 +44,13 @@ export interface SubmissionApiResult {
   preview?: SubmissionPreview[];
   transportAvailable?: boolean;
   transportOnboarding?: TransportOnboardingInfo | null;
-  auth: { ready: boolean; profileReady?: boolean; profilePreview?: SessionProfilePreview | null };
+  transportTargets?: Record<string, SubmissionTransportTarget>;
+  auth: {
+    ready: boolean;
+    providerId?: string | null;
+    profileReady?: boolean;
+    profilePreview?: SessionProfilePreview | null;
+  };
   tokenWatch?: TokenWatchState;
   tokenView?: SubmissionTokenView;
   removed?: number;

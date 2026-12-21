@@ -22,6 +22,7 @@ import { Button } from './ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogHeader,
   DialogTitle,
   DialogDescription,
 } from './ui/dialog';
@@ -58,6 +59,11 @@ import {
   type SubmissionPreview,
   type TransportOnboardingInfo,
 } from '../lib/submission/browser-api';
+import {
+  authRecoveryFor,
+  authRecoveryMessage,
+  type SubmissionTransportTarget,
+} from '../lib/submission/transport-target';
 import { SubmissionLoginDialog } from './submission-login-dialog';
 import { SubmissionTokenViewer } from './submission-token-viewer';
 import { TaskFeedback } from './task-feedback';
@@ -78,7 +84,12 @@ interface SubmissionContextValue {
   refresh: () => Promise<void>;
   error: string;
   ready: boolean;
+  sessionProviderId: string | null;
   transportAvailable: boolean;
+  transportPluginId: string | null;
+  transportTarget: (jobId: string) => SubmissionTransportTarget;
+  openPluginSettings: () => void;
+  registerPluginSettingsOpener: (open: () => void) => () => void;
   request: (ids: string[], action: SubmissionAction, reviewedExportId?: string) => void;
   login: () => void;
   viewToken: () => void;
@@ -91,6 +102,9 @@ export function useAutomaticSubmissions() {
   if (!value) throw Error('SubmissionProvider missing');
   return value;
 }
+export function useOptionalAutomaticSubmissions() {
+  return React.useContext(Context);
+}
 export function SubmissionProvider({
   children,
 }: {
@@ -98,8 +112,18 @@ export function SubmissionProvider({
 }) {
   const [transportAvailable, setTransportAvailable] = React.useState(true);
   const [transportOnboarding, setTransportOnboarding] = React.useState<TransportOnboardingInfo | null>(null);
+  const [transportTargets, setTransportTargets] = React.useState<Record<string, SubmissionTransportTarget>>({});
+  const pluginSettingsOpener = React.useRef<(() => void) | null>(null);
+  const registerPluginSettingsOpener = React.useCallback((open: () => void) => {
+    pluginSettingsOpener.current = open;
+    return () => {
+      if (pluginSettingsOpener.current === open) pluginSettingsOpener.current = null;
+    };
+  }, []);
+  const openPluginSettings = React.useCallback(() => pluginSettingsOpener.current?.(), []);
   const [jobs, setJobs] = React.useState<SubmissionJob[]>([]),
     [ready, setReady] = React.useState(false),
+    [sessionProviderId, setSessionProviderId] = React.useState<string | null>(null),
     [error, setError] = React.useState('');
   const [loginOpen, setLoginOpen] = React.useState(false);
   const [tokenOpen, setTokenOpen] = React.useState(false);
@@ -152,10 +176,12 @@ export function SubmissionProvider({
     setJobs(data.jobs);
     setTransportAvailable(data.transportAvailable !== false);
     if ('transportOnboarding' in data) setTransportOnboarding(data.transportOnboarding ?? null);
+    setTransportTargets(data.transportTargets ?? {});
     setArchiveJobs(data.archiveJobs ?? []);
     if (dismissalEpoch === archiveDismissalEpoch.current)
       setArchiveProgressDismissals(data.archiveProgressDismissals ?? {});
     setReady(data.auth.ready);
+    setSessionProviderId(data.auth.providerId ?? null);
     setProfileReady(Boolean(data.auth.profileReady));
     setProfilePreview(data.auth.profilePreview ?? null);
     if (data.tokenWatch) setTokenWatch(data.tokenWatch);
@@ -165,7 +191,7 @@ export function SubmissionProvider({
       setVersion((v) => v + 1);
     }
     const waiting = (data.jobs as SubmissionJob[])
-      .filter((j) => j.state === 'auth_required')
+      .filter((j) => j.state === 'auth_required' && data.transportTargets?.[j.id]?.status === 'ready')
       .map((j) => j.id)
       .join(',');
     if (data.transportAvailable !== false && waiting && waiting !== shownAuth.current) {
@@ -283,6 +309,11 @@ export function SubmissionProvider({
       value={{
         jobs,
         transportAvailable,
+        transportPluginId: transportOnboarding?.pluginId ?? null,
+        transportTarget: (jobId) =>
+          transportTargets[jobId] ?? { pluginId: null, status: 'unavailable' },
+        openPluginSettings,
+        registerPluginSettingsOpener,
         archiveJobs,
         archiveProgressDismissals,
         dismissArchiveProgress: async (batchId, revision) => {
@@ -305,6 +336,7 @@ export function SubmissionProvider({
         refresh,
         error,
         ready,
+        sessionProviderId,
         request: (ids, action, reviewedExportId) => {
           setError('');
           setVehicleTypes({});
@@ -372,13 +404,15 @@ export function SubmissionProvider({
         }}
       >
         <DialogContent className="sm:max-w-md">
-          <DialogTitle>审核未通过，要归档这条案件吗？</DialogTitle>
-          <DialogDescription>
-            {archivePrompt?.plate} ·{' '}
-            {archivePrompt
-              ? new Date(archivePrompt.eventTime).toLocaleString('zh-CN')
-              : ''}
-          </DialogDescription>
+          <DialogHeader>
+            <DialogTitle>审核未通过，要归档这条案件吗？</DialogTitle>
+            <DialogDescription>
+              {archivePrompt?.plate} ·{' '}
+              {archivePrompt
+                ? new Date(archivePrompt.eventTime).toLocaleString('zh-CN')
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
           <p className="text-sm text-muted-foreground">
             归档保留提交视频、三张证据图、举报信息和回执，校验成功后清理导出副本及其中复制的整段原片。存储卡原片保留。若准备修改或重新举报，可以先保留原材料。
           </p>
@@ -455,14 +489,16 @@ export function SubmissionProvider({
         }}
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
-          <DialogTitle>
-            {intent?.action === 'sync' ? '同步审核状态' : '提交审核'}
-          </DialogTitle>
-          <DialogDescription>
-            {intent?.action === 'sync'
-              ? `查询所选 ${intent.ids.length} 个案件的最新平台状态。已关联回执直接查询；首次关联的案件共用一次完整列表查询。`
-              : `将所选 ${intent?.ids.length ?? 0} 个已研判案件依次提交到已配置的线上平台。缺少导出材料时先自动生成，提交成功后自动同步平台编号和状态。`}
-          </DialogDescription>
+          <DialogHeader>
+            <DialogTitle>
+              {intent?.action === 'sync' ? '同步审核状态' : '提交审核'}
+            </DialogTitle>
+            <DialogDescription>
+              {intent?.action === 'sync'
+                ? `查询所选 ${intent.ids.length} 个案件的最新平台状态。已关联回执直接查询；首次关联的案件共用一次完整列表查询。`
+                : `将所选 ${intent?.ids.length ?? 0} 个已研判案件依次提交到已配置的线上平台。缺少导出材料时先自动生成，提交成功后自动同步平台编号和状态。`}
+            </DialogDescription>
+          </DialogHeader>
           {intent?.action === 'submit' ? (
             <div className="grid gap-3">
               <p className="text-xs text-muted-foreground">
@@ -716,7 +752,9 @@ export function SubmissionProvider({
           profileReady={profileReady}
           authReady={ready}
           profilePreview={profilePreview}
-          waiting={jobs.some((job) => job.state === 'auth_required')}
+          waiting={jobs.some(
+            (job) => job.state === 'auth_required' && transportTargets[job.id]?.status === 'ready',
+          )}
           tokenWatch={tokenWatch}
           transportOnboarding={transportOnboarding}
           onViewToken={() => { setLoginOpen(false); setTokenOpen(true); }}
@@ -724,6 +762,27 @@ export function SubmissionProvider({
       ) : null}
       {tokenOpen ? <SubmissionTokenViewer onClose={() => setTokenOpen(false)} /> : null}
     </Context.Provider>
+  );
+}
+function SubmissionAuthRecovery({ job }: { job: SubmissionJob }) {
+  const queue = useAutomaticSubmissions();
+  const recovery = authRecoveryFor(queue.transportTarget(job.id));
+  if (recovery.kind === 'login') {
+    return (
+      <Button variant="link" size="sm" onClick={queue.login}>
+        更新登录
+      </Button>
+    );
+  }
+  return (
+    <>
+      <output className="text-xs text-muted-foreground">
+        {authRecoveryMessage(recovery)}
+      </output>
+      <Button variant="link" size="sm" onClick={queue.openPluginSettings}>
+        插件设置
+      </Button>
+    </>
   );
 }
 export function AutomaticCaseActions({
@@ -816,11 +875,7 @@ export function AutomaticCaseActions({
         </output>
       ) : null}
       {hasDisabledNotice ? <output className="text-xs text-muted-foreground">提交插件已停用</output> : null}
-      {hasAuthLink ? (
-        <Button variant="link" size="sm" onClick={queue.login}>
-          更新登录
-        </Button>
-      ) : null}
+      {hasAuthLink ? <SubmissionAuthRecovery job={job!} /> : null}
       {hasRetryLink ? (
         <Button
           variant="link"
@@ -912,6 +967,12 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
         error={localError || queue.error}
         onLogin={queue.login}
         onLogout={() => void queue.logout()}
+        authAction={(job) => {
+          const recovery = authRecoveryFor(queue.transportTarget(job.id));
+          return recovery.kind === 'login'
+            ? { label: '更新登录', run: queue.login }
+            : { label: '插件设置', run: queue.openPluginSettings };
+        }}
         onAction={(row, command) => void taskAction(row, command)}
         onLookup={openLookup}
       />
@@ -922,24 +983,49 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
         }}
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogTitle>{lookupJob?.reportCandidates?.length ? '选择对应的平台回执' : '查找平台回执'}</DialogTitle>
-          <DialogDescription>
-            {lookupJob?.reportCandidates?.length
-              ? `${lookupJob.plate} 有多份相同违法时间和类别的记录。请按提交时间和位置选择，关联后会记住这份回执。`
-              : '系统会先按车牌、违法时间和举报类型查找，再展示可选择的回执。'}
-          </DialogDescription>
+          <DialogHeader>
+            <DialogTitle>{lookupJob?.reportCandidates?.length ? '选择对应的平台回执' : '查找平台回执'}</DialogTitle>
+            <DialogDescription>
+              {lookupJob?.reportCandidates?.length
+                ? `${lookupJob.plate} 有多份相同违法时间和类别的记录。请按提交时间和位置选择，关联后会记住这份回执。`
+                : '系统会先按车牌、违法时间和举报类型查找，再展示可选择的回执。'}
+            </DialogDescription>
+          </DialogHeader>
           {lookupWindow ? <p className="text-sm">本次举报发送时段：{new Date(lookupWindow.startedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })} — {new Date(lookupWindow.finishedAt!).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}</p> : null}
           {queue.error ? <p role="alert" className="text-sm text-destructive">{queue.error}</p> : null}
           {lookupJob?.action === 'sync' && ['queued', 'syncing'].includes(lookupJob.state) ?
             <TaskFeedback label="正在读取匹配回执" /> : null}
-          {lookupJob?.state === 'auth_required' ? <Button variant="outline" onClick={queue.login}>更新登录后读取回执</Button> : null}
+          {lookupJob?.state === 'auth_required'
+            ? (() => {
+                const recovery = authRecoveryFor(queue.transportTarget(lookupJob.id));
+                if (recovery.kind === 'login') {
+                  return (
+                    <Button variant="outline" onClick={queue.login}>
+                      更新登录后读取回执
+                    </Button>
+                  );
+                }
+                return (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <output className="text-sm text-muted-foreground">
+                      {authRecoveryMessage(recovery)}
+                    </output>
+                    <Button variant="outline" onClick={queue.openPluginSettings}>
+                      插件设置
+                    </Button>
+                  </div>
+                );
+              })()
+            : null}
           {lookupJob?.reportCandidates?.length ? <div aria-label="匹配的平台回执" className="grid max-h-[55vh] gap-3 overflow-y-auto">
             {lookupJob.reportCandidates.map(candidate => <section key={candidate.id} className="space-y-2 rounded-md border p-3 text-sm">
-              <p className="flex justify-between gap-3 font-medium"><span>回执：{candidate.receipt ?? candidate.id}</span>
-                <span className="shrink-0">{candidate.status === 3 ? '审核通过' : candidate.status === 4 ? '审核未通过' : candidate.status === 0 ? '受理中' : '待核对状态'}</span></p>
-              <p>平台提交时间：{candidate.reportedAt ?? '未返回'}</p>
-              <p className="break-words">位置：{candidate.location ?? '未返回'}</p>
-              {candidate.failureReason ? <p className="text-muted-foreground">审核说明：{candidate.failureReason}</p> : null}
+              <div className="space-y-1">
+                <p className="flex justify-between gap-3 font-medium"><span>回执：{candidate.receipt ?? candidate.id}</span>
+                  <span className="shrink-0">{candidate.status === 3 ? '审核通过' : candidate.status === 4 ? '审核未通过' : candidate.status === 0 ? '受理中' : '待核对状态'}</span></p>
+                <p>平台提交时间：{candidate.reportedAt ?? '未返回'}</p>
+                <p className="break-words">位置：{candidate.location ?? '未返回'}</p>
+                {candidate.failureReason ? <p className="text-muted-foreground">审核说明：{candidate.failureReason}</p> : null}
+              </div>
               <Button size="sm" variant="outline" disabled={Boolean(busy) || lookupJob.state !== 'failed'} onClick={() => void associate(candidate.id)}>关联这条回执</Button>
             </section>)}
             {lookupJob.reportCandidateCount && lookupJob.reportCandidateCount > lookupJob.reportCandidates.length ? <p className="text-xs text-muted-foreground">仅显示最近 {lookupJob.reportCandidates.length} 条；其他回执可手动填写编号。</p> : null}
@@ -965,14 +1051,14 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
           </div> : null}
           <details>
             <summary className="cursor-pointer text-sm text-muted-foreground">已知详情编号（可选）</summary>
-          <Input className="mt-3"
+          <Input className="mt-2"
             aria-label="平台详情编号"
             inputMode="numeric"
             value={remoteId}
             onChange={(e) => setRemoteId(e.target.value)}
           />
           <Button
-            className="mt-3"
+            className="mt-2"
             disabled={Boolean(busy) || !/^\d{1,24}$/.test(remoteId) || (lookupJob?.action === 'sync' && lookupJob.state !== 'failed')}
             onClick={() => void associate(remoteId)}
           >
@@ -988,13 +1074,15 @@ export function SubmissionTasks({ compact = false, initialFilter = 'all', initia
         }}
       >
         <DialogContent className="sm:max-w-md">
-          <DialogTitle>确认平台未收到本次提交？</DialogTitle>
-          <DialogDescription>
-            {confirmUnsubmitted
-              ? `请确认已在「核对提交结果」或微信小程序中核实平台没有 ${confirmUnsubmitted.plate}（${new Date(confirmUnsubmitted.eventTime).toLocaleString('zh-CN', { hour12: false })}）的对应记录。确认后将解除“待核对”锁定，你可手动点击「重试提交」（不会自动重新发送）。`
-              : ''}
-          </DialogDescription>
-          <div className="flex justify-end gap-2 pt-2">
+          <DialogHeader>
+            <DialogTitle>确认平台未收到本次提交？</DialogTitle>
+            <DialogDescription>
+              {confirmUnsubmitted
+                ? `请确认已在「核对提交结果」或微信小程序中核实平台没有 ${confirmUnsubmitted.plate}（${new Date(confirmUnsubmitted.eventTime).toLocaleString('zh-CN', { hour12: false })}）的对应记录。确认后将解除“待核对”锁定，你可手动点击「重试提交」（不会自动重新发送）。`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2">
             <Button variant="outline" disabled={Boolean(busy)} onClick={() => setConfirmUnsubmitted(null)}>
               取消
             </Button>

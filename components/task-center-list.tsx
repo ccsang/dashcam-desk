@@ -137,13 +137,13 @@ function Actions({
   disabled,
   onAction,
   onLookup,
-  onLogin,
+  authAction,
 }: {
   row: TaskView;
   disabled: boolean;
   onAction: (row: TaskView, command: string) => void;
   onLookup: (job: SubmissionJob) => void;
-  onLogin: () => void;
+  authAction: (job: SubmissionJob) => { label: string; run: () => void };
 }) {
   const items: Array<{ label: string; run: () => void }> = [];
   let primary: { label: string; run: () => void } | undefined;
@@ -171,7 +171,7 @@ function Actions({
   } else {
     const job = row.job;
     if (job.state === 'auth_required')
-      primary = { label: '更新登录', run: onLogin };
+      primary = authAction(job);
     if (job.state === 'failed') {
       const retry = {
         label: job.action === 'sync' ? '重试同步' : '重试提交',
@@ -213,7 +213,7 @@ function Actions({
   }
   if (!primary && !items.length) return null;
   return (
-    <div className="mt-1 flex items-center justify-start gap-1">
+    <div className="task-row-actions mt-2 flex items-center justify-start gap-1">
       {primary ? (
         <Button
           size="sm"
@@ -271,6 +271,7 @@ export function TaskCenterList({
   error,
   onLogin,
   onLogout,
+  authAction,
   onAction,
   onLookup,
 }: {
@@ -284,6 +285,7 @@ export function TaskCenterList({
   error: string;
   onLogin: () => void;
   onLogout: () => void;
+  authAction: (job: SubmissionJob) => { label: string; run: () => void };
   onAction: (row: TaskView, command: string) => void;
   onLookup: (job: SubmissionJob) => void;
 }) {
@@ -314,7 +316,7 @@ export function TaskCenterList({
   const emptyMessage = loading ? '正在读取任务' : query || kind !== 'all' ? '没有匹配的任务'
     : filter === 'attention' ? '暂无需要处理的任务' : filter === 'running' ? '当前没有进行中的任务'
     : filter === 'finished' ? '暂无已结束任务' : '暂无任务';
-  const controls = (row: TaskView) => <Actions row={row} disabled={busy} onAction={onAction} onLookup={onLookup} onLogin={onLogin} />;
+  const controls = (row: TaskView) => <Actions row={row} disabled={busy} onAction={onAction} onLookup={onLookup} authAction={authAction} />;
   const historyRows = (history: TaskView[]) => history.length ? (
     <details className="mt-2 text-xs text-muted-foreground" open={history.some(row => row.group === 'running') || undefined}>
       <summary>历史记录 · {history.length}</summary>
