@@ -1640,15 +1640,21 @@ export class MediaIndex {
   }
 
   isEventIgnored(eventId: string): boolean {
-    const photo=this.getMediaById(eventId);
-    if(!photo)return false;
+    const media = this.getMediaById(eventId);
+    if (!media) return false;
     const row=this.database.prepare('SELECT fingerprint,ignored FROM event_dispositions WHERE event_id=?').get(eventId) as {fingerprint:string;ignored:number}|undefined;
-    return row?.ignored===1&&row.fingerprint===this.fingerprint(photo);
+    return row?.ignored === 1 && row.fingerprint === this.fingerprint(media);
   }
-  setEventIgnored(eventId:string,ignored:boolean):void {
-    const photo=this.getMediaById(eventId);
-    if(!photo||photo.kind!=='photo')throw new Error('事件照片不存在。');
-    this.database.prepare('INSERT INTO event_dispositions(event_id,fingerprint,ignored) VALUES(?,?,?) ON CONFLICT(event_id) DO UPDATE SET fingerprint=excluded.fingerprint,ignored=excluded.ignored').run(eventId,this.fingerprint(photo),ignored?1:0);
+
+  setEventIgnored(eventId: string, ignored: boolean): void {
+    const media = this.getMediaById(eventId);
+    if (!media) throw new Error('事件素材不存在。');
+    // A matched clip is only an event once it has its own case.
+    if (media.kind === 'video' && !this.database.prepare('SELECT 1 FROM case_history WHERE case_id=?').get(eventId))
+      throw new Error('该视频尚未建案。');
+    this.database.prepare(`INSERT INTO event_dispositions(event_id,fingerprint,ignored) VALUES(?,?,?)
+      ON CONFLICT(event_id) DO UPDATE SET fingerprint=excluded.fingerprint,ignored=excluded.ignored`)
+      .run(eventId, this.fingerprint(media), ignored ? 1 : 0);
     this.syncCaseHistory(eventId);
   }
   getPreference(key:string):string|null {

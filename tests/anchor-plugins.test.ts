@@ -111,6 +111,56 @@ void test('event.anchor@1 built-in plugins register, support default selection, 
   }
 });
 
+void test('ignoring a directly selected video survives history refresh and rescan independently of its matched photo', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'video-ignore-')));
+  const dbPath = join(root, 'index.sqlite');
+  let index = new MediaIndex(dbPath);
+  try {
+    const card = join(root, 'card');
+    mkdirSync(card);
+    const clip = join(card, '20260904_120000_00001_N_A.MP4');
+    makeSyntheticVideo(clip);
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-i', clip, '-frames:v', '1', join(card, '20260904_120001.jpg')]);
+
+    const scan = await new MediaScanner(index).scan(card);
+    const [photo] = (await buildScanApiResponse(index, scan, { anchorDetector: photoAnchorDetector })).events;
+    assert.ok(photo.match);
+    const videoId = photo.match.video.id;
+    assert.notEqual(photo.id, videoId);
+    assert.throws(() => index.setEventIgnored(videoId, true), /尚未建案/);
+    assert.equal(index.getHistoryCase(videoId), null);
+
+    const selectClip = async () => {
+      const files = await new MediaScanner(index).scanFiles([clip]);
+      return buildScanApiResponse(index, files, { anchorDetector: allVideosAnchorDetector });
+    };
+    const [event] = (await selectClip()).events;
+    assert.equal(event.anchorKind, 'video');
+    assert.equal(event.id, videoId);
+    assert.equal(event.photo.id, videoId);
+    const ignored = index.caseCommand(event.id, index.workflowRevision(event.id), 'ignore-direct-video', 'ignore');
+    assert.equal(ignored?.workflowState, 'ignored');
+    assert.equal(index.isEventIgnored(videoId), true);
+    assert.equal(index.isEventIgnored(photo.id), false);
+
+    index.close();
+    index = new MediaIndex(dbPath);
+    const { rows } = index.listHistoryCases({ stage: 'ignored' });
+    assert.deepEqual(rows.map(row => row.caseId), [videoId]);
+    assert.equal((await reconstructHistoryEvent(index, rows[0]))?.ignored, true);
+    assert.equal((await selectClip()).events[0].ignored, true);
+    const restored = index.caseCommand(videoId, index.workflowRevision(videoId), 'restore-direct-video', 'restore');
+    assert.equal(restored?.workflowState, 'unreviewed');
+    index.caseCommand(photo.id, index.workflowRevision(photo.id), 'ignore-matched-photo', 'ignore');
+    assert.equal(index.isEventIgnored(photo.id), true);
+    assert.equal(index.isEventIgnored(videoId), false);
+    assert.throws(() => index.setEventIgnored('missing-event-id', true), /素材不存在/);
+  } finally {
+    index.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 void test('photo-less video-only directory works end-to-end: probe stats, locked anchor, single-file import, history reconstruction, and GPS-less offline export', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'video-only-flow-')));
   try {
