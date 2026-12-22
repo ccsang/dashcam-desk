@@ -197,9 +197,16 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 		_ = lock.Close()
 		return err
 	}
+	webViewGuard, err := startWebViewLoopbackGuard(server.origin)
+	if err != nil {
+		server.stop()
+		_ = lock.Close()
+		return err
+	}
 	var runtimeReleaseOnce sync.Once
 	releaseRuntime := func() {
 		runtimeReleaseOnce.Do(func() {
+			_ = webViewGuard.Close()
 			server.stop()
 			_ = lock.Close()
 		})
@@ -291,6 +298,14 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 			},
 		})
 		page := window.Page()
+		var lockErr error
+		mygo.RunOnMain(func() {
+			lockErr = lockWindowWebViewToLoopback(window.NativeHandle(), webViewGuard.port)
+		})
+		if lockErr != nil {
+			go fail(lockErr)
+			return
+		}
 		if channel == "production" {
 			page.OnPageTitleUpdated(func(event *mygo.TitleEvent) { event.PreventDefault() })
 		}
@@ -338,7 +353,7 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 					})
 				}
 			})
-			time.AfterFunc(40*time.Second, func() {
+			time.AfterFunc(50*time.Second, func() {
 				if !allowed.Load() {
 					fail(errors.New("原型窗口未完成加载与关闭握手"))
 				}
@@ -390,7 +405,7 @@ func run(root, profile, node, channel string, smoke, nativePlayer, portable bool
 		if !smokePassed.Load() || !allowed.Load() {
 			return errors.New("原型未完成窗口验证")
 		}
-		fmt.Println("PASS MyGo WKWebView: formal React UI, scan, Range 206, 120-frame timeline, exact JPEG, recovery round-trip, close handshake")
+		fmt.Println("PASS MyGo WKWebView: formal React UI, loopback lockdown, plugins, settings nav, dual-case switch, scan, Range 206, 120-frame timeline, exact JPEG, recovery round-trip, close handshake")
 	}
 	return nil
 }

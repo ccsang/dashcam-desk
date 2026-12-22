@@ -918,6 +918,7 @@ func createSmokeMedia(ctx context.Context, profile string) (smokeMedia, error) {
 	directory := filepath.Join(profile, "workspace", "samples")
 	video := filepath.Join(directory, "20260905_120000.MP4")
 	photo := filepath.Join(directory, "20260905_120002.JPG")
+	secondPhoto := filepath.Join(directory, "20260905_120003.JPG")
 	ffmpeg := func(args ...string) ([]byte, error) {
 		command := exec.CommandContext(ctx, "ffmpeg", append([]string{"-v", "error", "-nostdin"}, args...)...)
 		command.Stderr = os.Stderr
@@ -927,6 +928,9 @@ func createSmokeMedia(ctx context.Context, profile string) (smokeMedia, error) {
 		return smokeMedia{}, err
 	}
 	if _, err := ffmpeg("-f", "lavfi", "-i", "color=gray:s=160x90", "-frames:v", "1", photo); err != nil {
+		return smokeMedia{}, err
+	}
+	if _, err := ffmpeg("-f", "lavfi", "-i", "color=white:s=160x90", "-frames:v", "1", secondPhoto); err != nil {
 		return smokeMedia{}, err
 	}
 	// Decode by frame index to independently check the server's time-based seek.
@@ -949,7 +953,7 @@ func smokeWindow(page *mygo.Page, fixture smokeMedia) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	_, err = page.EvalContext(ctx, "const fixture = "+string(input)+";\n"+`
 		const loaded = () => document.querySelector('#root')?.children.length && window.__evidenceMyGoClose?.hasHandler();
@@ -960,6 +964,10 @@ func smokeWindow(page *mygo.Page, fixture smokeMedia) error {
 		const response = await fetch('/api/local/health');
 		if (!response.ok || desktop?.channel !== 'test' || !loaded()) {
 			throw new Error('React、隔离桥接或本地 API 未启动');
+		}
+		const egressBlocked = await fetch('http://203.0.113.1/mygo-smoke-egress-check').then(() => false, () => true);
+		if (!egressBlocked) {
+			throw new Error('WebView 非回环出站未被阻断');
 		}
 		await desktop.getPreferences();
 		if (await desktop.readClipboardImage() !== null ||
@@ -1019,15 +1027,26 @@ func smokeWindow(page *mygo.Page, fixture smokeMedia) error {
             return saved && saved.value === '' && saved.placeholder === '已配置';
         }, '成功保存后未清空密钥输入');
 
+        (await waitFor(() => textButton(document.querySelector('[aria-label="主导航"]') ?? document, '设置'), '没有设置入口')).click();
+        const settingsSection = await waitFor(() => [...document.querySelectorAll('section')].find(section =>
+            !section.hidden && [...section.querySelectorAll('h2')].some(heading => heading.textContent.trim() === '插件设置')),
+            '设置页插件设置卡片未显示');
+        if (settingsSection.textContent.includes('平台提交登录')) {
+            throw new Error('设置页仍存在重复的全局平台提交登录卡片');
+        }
+        (await waitFor(() => textButton(settingsSection, '打开插件设置'), '打开插件设置按钮未显示')).click();
+        await waitFor(() => document.querySelector('[aria-label="插件与市场"]'), '从设置页打开插件市场失败');
+
 		const scanResponse = await post('/api/local/scan', { directory: fixture.directory, timeOffsetSeconds: 0 });
 		if (!scanResponse.ok) throw new Error('合成素材导入失败，HTTP ' + scanResponse.status);
 		const scan = await scanResponse.json();
-		const event = scan.events?.[0];
+		const event = scan.events?.find(item => item.match?.eventOffsetSeconds === 2);
+		const secondEvent = scan.events?.find(item => item.match?.eventOffsetSeconds === 3);
 		const video = event?.match?.video;
-		if (scan.stats?.photos !== 1 || scan.stats?.videos !== 1 || scan.stats?.matched !== 1 ||
-			scan.events.length !== 1 || !video?.id || !video.fingerprint || !video.streamUrl ||
-			video.durationSeconds !== 4 || event.match.eventOffsetSeconds !== 2) {
-			throw new Error('合成照片和视频未正确配对');
+		if (scan.stats?.photos !== 2 || scan.stats?.videos !== 1 || scan.stats?.matched !== 2 ||
+			scan.events.length !== 2 || !secondEvent?.id || !video?.id || !video.fingerprint || !video.streamUrl ||
+			video.durationSeconds !== 4) {
+			throw new Error('合成双案照片和视频未正确配对');
 		}
 
 		const range = await fetch(video.streamUrl, {headers: {Range: 'bytes=0-31'}});
@@ -1050,6 +1069,28 @@ func smokeWindow(page *mygo.Page, fixture smokeMedia) error {
 			!matchesBytes(await frame.arrayBuffer(), fixture.jpeg)) {
 			throw new Error('精确 JPEG 与 FFmpeg 第 60 号原帧不一致，HTTP ' + frame.status);
 		}
+
+		(await waitFor(() => textButton(document.querySelector('[aria-label="主导航"]') ?? document, '案件库'), '没有案件库入口')).click();
+		const library = await waitFor(() => document.querySelector('[aria-label="案件库"]'), '案件库页面未显示');
+		(await waitFor(() => library.querySelector('[aria-label="刷新案件库"]'), '刷新案件库按钮未显示')).click();
+		const caseButtons = await waitFor(() => {
+			const buttons = [...library.querySelectorAll('tr.mygo-case-row button.mygo-case-name')];
+			return buttons.length === 2 ? buttons : null;
+		}, '案件库未显示两条合成案件');
+		caseButtons[0].click();
+		await waitFor(() => document.querySelector('[title="队列位置"]')?.textContent?.trim() === '1 / 2', '未进入第 1 条案件研判工作台');
+		const nextBtn = await waitFor(() => {
+			const btn = textButton(document, '下一个待研判');
+			return btn && !btn.disabled ? btn : null;
+		}, '下一个待研判按钮不可用');
+		nextBtn.click();
+		await waitFor(() => document.querySelector('[title="队列位置"]')?.textContent?.trim() === '2 / 2', '未切换到第 2 条案件');
+		await waitFor(() => {
+			const btn = textButton(document, '已无待研判');
+			return btn?.disabled ? btn : null;
+		}, '切到末案后未显示已无待研判禁用状态');
+		(await waitFor(() => document.querySelector('[aria-label="返回案件库"]'), '返回案件库按钮未显示')).click();
+		await waitFor(() => document.querySelector('[aria-label="案件库"]') && !document.querySelector('[aria-label="返回案件库"]'), '未能从研判工作台返回案件库');
 
 		const draft = await desktop.persistRecoveryDraft({eventId: 'mygo-smoke', draft: {smoke: true}});
 		try {
