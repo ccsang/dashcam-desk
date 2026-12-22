@@ -142,7 +142,7 @@ FFMPEG_FLAGS=(
   --enable-avdevice
   --enable-indev=lavfi
   --enable-protocol=file,pipe
-  --enable-demuxer=mov,matroska,mpegts,avi,concat,image2,image2pipe,image_jpeg_pipe,mjpeg,image_png_pipe,image_webp_pipe,pcm_s16le
+  --enable-demuxer=mov,matroska,mpegts,avi,concat,image2,image2pipe,image_jpeg_pipe,mjpeg,image_png_pipe,image_webp_pipe,rawvideo,pcm_s16le
   --enable-muxer=mp4,mov,image2,image2pipe,rawvideo,null
   --enable-parser=h264,hevc,aac,mjpeg,png,webp
   --enable-decoder=h264,hevc,aac,pcm_s16le,pcm_s16be,pcm_u8,pcm_alaw,pcm_mulaw,mjpeg,png,webp,rawvideo,wrapped_avframe
