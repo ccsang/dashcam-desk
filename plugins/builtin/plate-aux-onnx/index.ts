@@ -21,7 +21,7 @@ export function auxiliaryRecognizer(context?: PluginContext): PlateRecognizer {
 }
 export const auxiliaryPlatePlugin: PluginDefinition = {
   manifest: {id: 'builtin.plate.aux-onnx', name: 'ONNX 车牌补读', version: '1.0.0', hostApi: '^1.0', runtime: 'trusted-local',
-    provides: ['plate.recognizer@1'], stages: ['target-refine'], supportsRangeScan: false, consumesImage: true,
+    provides: ['plate.recognizer@1'], stages: ['target-refine'], acceptsTargetBoxes: true, supportsRangeScan: false, consumesImage: true,
     defaultPriority: 3, configSchema: {type: 'object', additionalProperties: false, properties: {
       pythonPath: {type: 'string', title: 'Python 路径', default: '', maxLength: 1024},
       modelDir: {type: 'string', title: '模型目录', default: '', maxLength: 1024},

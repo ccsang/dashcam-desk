@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareDetail } from '../lib/export/upload-quality.ts';
+import { compareDetail, gray } from '../lib/export/upload-quality.ts';
 import { planUpload } from '../lib/export/upload-plan.ts';
 import { assessUploadQuality } from '../lib/export/upload-quality.ts';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, statSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeUploadVideo } from '../lib/export/upload-video.ts';
@@ -241,4 +242,71 @@ void test('oversized compatible video copies keyframes and retains requested bef
   assert.equal(result.quality.status,'passed');
   assert.ok(result.quality.frames.every(f=>f.minimumSimilarity===1));
  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+void test('gray decodes >5MB high-entropy 4K JPEG via pipe:0 without invalid data error (including bundled minimal ffmpeg when present)', async () => {
+  const noisyRgb4k = randomBytes(3840 * 2160 * 3);
+  const noisyJpg4k = execFileSync(
+    'ffmpeg',
+    [
+      '-v', 'error',
+      '-f', 'rawvideo',
+      '-pix_fmt', 'rgb24',
+      '-s', '3840x2160',
+      '-i', 'pipe:0',
+      '-frames:v', '1',
+      '-q:v', '2',
+      '-f', 'image2pipe',
+      '-c:v', 'mjpeg',
+      'pipe:1',
+    ],
+    { input: noisyRgb4k, maxBuffer: 32 * 1024 * 1024 },
+  );
+  assert.ok(noisyJpg4k.length > 5_000_000, `Expected >5MB 4K JPEG, got ${noisyJpg4k.length}`);
+
+  const sysGray = await gray(noisyJpg4k, 3840, 2160, 'ffmpeg');
+  assert.equal(sysGray.length, 3840 * 2160);
+
+  const bundledFfmpeg = '/Applications/Dashcam Desk.app/Contents/Resources/runtime/ffmpeg';
+  if (existsSync(bundledFfmpeg)) {
+    const bundledGray = await gray(noisyJpg4k, 3840, 2160, bundledFfmpeg);
+    assert.equal(bundledGray.length, 3840 * 2160);
+    assert.deepEqual(bundledGray, sysGray);
+  }
+});
+
+void test('CFR fast path in assessUploadQuality matches passed/degraded verdicts with encoder-matched-fps-30 metadata', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'upload-cfr-fast-'));
+  try {
+    const source = join(root, 'source.mp4');
+    const damaged = join(root, 'damaged.mp4');
+    execFileSync('ffmpeg', [
+      '-v', 'error',
+      '-f', 'lavfi',
+      '-i', 'testsrc2=s=640x360:r=30:d=4',
+      '-c:v', 'libx264',
+      '-crf', '10',
+      '-pix_fmt', 'yuv420p',
+      source,
+    ]);
+    execFileSync('ffmpeg', [
+      '-v', 'error',
+      '-i', source,
+      '-vf', 'boxblur=10:3',
+      '-c:v', 'libx264',
+      '-pix_fmt', 'yuv420p',
+      damaged,
+    ]);
+
+    const passed = await assessUploadQuality('ffmpeg', source, source, 0, [0.5, 2.0, 3.5], 640, 360, true, { fps: 30 });
+    assert.equal(passed.status, 'passed');
+    assert.ok(passed.frames.every((frame) => frame.referenceMode === 'encoder-matched-fps-30' && frame.comparedSourceOffset === null));
+    assert.ok(passed.frames.every((frame) => frame.minimumSimilarity === 1));
+
+    const degraded = await assessUploadQuality('ffmpeg', source, damaged, 0, [0.5, 2.0, 3.5], 640, 360, true, { fps: 30 });
+    assert.equal(degraded.status, 'degraded');
+    assert.ok(degraded.frames.every((frame) => frame.referenceMode === 'encoder-matched-fps-30' && frame.comparedSourceOffset === null));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

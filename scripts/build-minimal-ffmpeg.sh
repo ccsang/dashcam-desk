@@ -142,7 +142,7 @@ FFMPEG_FLAGS=(
   --enable-avdevice
   --enable-indev=lavfi
   --enable-protocol=file,pipe
-  --enable-demuxer=mov,matroska,mpegts,avi,concat,image2,image2pipe,jpeg_pipe,mjpeg,png_pipe,webp_pipe,pcm_s16le
+  --enable-demuxer=mov,matroska,mpegts,avi,concat,image2,image2pipe,image_jpeg_pipe,mjpeg,image_png_pipe,image_webp_pipe,pcm_s16le
   --enable-muxer=mp4,mov,image2,image2pipe,rawvideo,null
   --enable-parser=h264,hevc,aac,mjpeg,png,webp
   --enable-decoder=h264,hevc,aac,pcm_s16le,pcm_s16be,pcm_u8,pcm_alaw,pcm_mulaw,mjpeg,png,webp,rawvideo,wrapped_avframe
@@ -153,6 +153,11 @@ FFMPEG_FLAGS=(
 
 if [ "$TARGET_OS" = "darwin" ]; then
   FFMPEG_FLAGS+=(
+    --enable-videotoolbox
+    --enable-audiotoolbox
+    --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox
+    --enable-encoder=h264_videotoolbox,hevc_videotoolbox,aac_at
+    --enable-filter=scale_vt,transpose_vt
     --extra-cflags="-I$PREFIX/include -arch $ARCH_RAW -mmacosx-version-min=13.0"
     --extra-ldflags="-L$PREFIX/lib -arch $ARCH_RAW -mmacosx-version-min=13.0"
     --extra-libs="-lc++"

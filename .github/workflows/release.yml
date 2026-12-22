@@ -232,6 +232,8 @@ jobs:
           [ ! -d "$APP_PATH/Contents/Resources/dist/local/node_modules/onnxruntime-node/bin/napi-v6/linux" ]
           [ -x "$APP_PATH/Contents/Resources/runtime/node" ]
           [ -x "$APP_PATH/Contents/Resources/runtime/ffmpeg" ]
+          [ -x "$APP_PATH/Contents/Resources/runtime/vision-ocr" ]
+          "$APP_PATH/Contents/Resources/runtime/vision-ocr" --check
           if [ "$TARGET_MACH_ARCH" = "arm64" ]; then
             [ -x "$APP_PATH/Contents/Resources/runtime/vt-sr-ocr" ]
             file "$APP_PATH/Contents/Resources/runtime/vt-sr-ocr" | grep -q "arm64"

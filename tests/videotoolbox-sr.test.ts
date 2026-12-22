@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { PlateRecognitionCoordinator } from '../lib/plugins/plate-coordinator.ts';
+import type { ActivePlugin } from '../lib/plugins/reconciler.ts';
+import { parseImageDimensionsFromHeader } from '../lib/recognition/hyperlpr-onnx.ts';
+import { recognizePlateRegion } from '../lib/recognition/plate-region.ts';
 import { builtinPlugins, selectHostBuiltinPlugins } from '../plugins/builtin/index.ts';
+import { auxiliaryPlatePlugin } from '../plugins/builtin/plate-aux-onnx/index.ts';
 import {
   isVideoToolboxSuperResHostSupported,
   parseMajorVersion,
@@ -97,6 +102,109 @@ void test('videoToolboxSuperResPlugin runs real low-latency 2x SR + Vision OCR e
       assert.ok(obs.box.width > 0 && obs.box.x + obs.box.width <= 1.0001);
       assert.ok(obs.box.height > 0 && obs.box.y + obs.box.height <= 1.0001);
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+void test('target-refine sends full frame only to acceptsTargetBoxes plugins and padded crop to crop-based plugins', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'target-refine-route-'));
+  try {
+    const videoPath = join(dir, 'clip.mp4');
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
+      '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', videoPath,
+    ]);
+    const source = {
+      id: 'vid-1',
+      fingerprint: 'fp-1',
+      path: videoPath,
+      startTime: '2026-12-21T00:00:00Z',
+      durationSeconds: 2,
+    };
+    const box = { x: 0.4, y: 0.5, width: 0.08, height: 0.05 };
+
+    let auxSeenPaths: string[] = [];
+    let auxSeenBoxes: unknown = undefined;
+    let cropSeenPaths: string[] = [];
+    let cropSeenBoxes: unknown = 'not-called';
+    let cropDims: { width: number; height: number } | null = null;
+    const readCropDims = (): { width: number; height: number } | null => cropDims;
+
+    const auxPlugin: ActivePlugin<'plate.recognizer@1'> = {
+      manifest: auxiliaryPlatePlugin.manifest,
+      ref: { id: 'builtin.plate.aux-onnx', name: 'ONNX 车牌补读', version: '1.0.0', contentHash: 'h-aux' },
+      configHash: 'c-aux',
+      capability: {
+        async recognize({ frames, targetBoxes }) {
+          auxSeenPaths = frames.map((f) => f.tempPath);
+          auxSeenBoxes = targetBoxes;
+          return {
+            results: frames.map((f) => ({
+              path: f.tempPath,
+              engine: 'plate-aux',
+              observations: [{
+                text: '粤B23456',
+                confidence: 0.99,
+                box: { x: box.x, y: 1 - box.y - box.height, width: box.width, height: box.height },
+              }],
+            })),
+          };
+        },
+      },
+    };
+
+    const vtCropPlugin: ActivePlugin<'plate.recognizer@1'> = {
+      manifest: videoToolboxSuperResPlugin.manifest,
+      ref: { id: 'builtin.plate.videotoolbox-sr', name: 'VideoToolbox 超分补读', version: '1.0.0', contentHash: 'h-vt' },
+      configHash: 'c-vt',
+      capability: {
+        async recognize({ frames, targetBoxes }) {
+          cropSeenPaths = frames.map((f) => f.tempPath);
+          cropSeenBoxes = targetBoxes;
+          const bytes = await readFile(frames[0].tempPath);
+          cropDims = parseImageDimensionsFromHeader(bytes);
+          return {
+            results: frames.map((f) => ({
+              path: f.tempPath,
+              engine: 'videotoolbox-sr',
+              observations: [{
+                text: '粤B65432',
+                confidence: 0.97,
+                box: { x: 0.15, y: 0.25, width: 0.7, height: 0.5 },
+              }],
+            })),
+          };
+        },
+      },
+    };
+
+    const coordinator = new PlateRecognitionCoordinator([auxPlugin, vtCropPlugin]);
+    const result = await recognizePlateRegion(source, 1.0, box, { target: true, coordinator });
+
+    // Full-frame targetBoxes plugin receives the original source frame + exact unpadded box.
+    assert.equal(auxSeenPaths.length, 1);
+    assert.ok(auxSeenPaths[0].endsWith('source.jpg'), `Expected source.jpg, got ${auxSeenPaths[0]}`);
+    assert.deepEqual(auxSeenBoxes, [box]);
+
+    // Crop-based plugin (VideoToolbox SR) receives the small padded target-0.jpg crop, NOT source.jpg.
+    assert.equal(cropSeenPaths.length, 1);
+    assert.ok(cropSeenPaths[0].endsWith('target-0.jpg'), `Expected target-0.jpg, got ${cropSeenPaths[0]}`);
+    assert.equal(cropSeenBoxes, undefined);
+    const measuredDims = readCropDims();
+    assert.ok(measuredDims, 'Expected crop JPEG dimensions to be readable');
+    assert.ok(measuredDims.width > 102 && measuredDims.width < 300, `Unexpected crop width: ${measuredDims.width}`);
+    assert.ok(measuredDims.height > 36 && measuredDims.height < 160, `Unexpected crop height: ${measuredDims.height}`);
+
+    // Both candidates map accurately back to the target region in source-frame coordinates.
+    const auxCand = result.candidates.find((c) => c.engine === 'plate-aux');
+    const vtCand = result.candidates.find((c) => c.engine === 'videotoolbox-sr');
+    assert.ok(auxCand);
+    assert.ok(vtCand);
+    assert.equal(auxCand.text, '粤B·23456');
+    assert.equal(vtCand.text, '粤B·65432');
+    assert.ok(Math.abs(vtCand.bbox.x - box.x) < 0.02, `Expected vt bbox.x near ${box.x}, got ${vtCand.bbox.x}`);
+    assert.ok(Math.abs(vtCand.bbox.y - box.y) < 0.02, `Expected vt bbox.y near ${box.y}, got ${vtCand.bbox.y}`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

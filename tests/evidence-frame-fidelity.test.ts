@@ -33,7 +33,7 @@ function measureFrameEdgeEnergy(jpegOrPath: Buffer | string): { width: number; h
     encoding: 'utf8',
   }).trim();
   const [width, height] = dim.split(',').map(Number);
-  const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-vf', 'format=gray', '-f', 'rawvideo', 'pipe:1'], {
+  const raw = execFileSync('ffmpeg', ['-v', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-vf', 'format=gray', '-f', 'rawvideo', 'pipe:1'], {
     input,
     maxBuffer: width * height + 1024,
   });

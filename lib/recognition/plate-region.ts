@@ -145,6 +145,15 @@ export async function recognizePlateRegion(
       return {path, width, height, crop: {x: x / dimensions.width, y: y / dimensions.height,
         width: width / dimensions.width, height: height / dimensions.height}};
     }
+    function padTargetBox(target: NormalizedBox): NormalizedBox {
+      const padX = Math.max(target.width * 0.25, 8 / dimensions.width);
+      const padY = Math.max(target.height * 0.5, 8 / dimensions.height);
+      const x0 = Math.max(0, target.x - padX);
+      const y0 = Math.max(0, target.y - padY);
+      const x1 = Math.min(1, target.x + target.width + padX);
+      const y1 = Math.min(1, target.y + target.height + padY);
+      return { x: x0, y: y0, width: Math.max(0.002, x1 - x0), height: Math.max(0.002, y1 - y0) };
+    }
     async function refine(boxes: NormalizedBox[]) {
       const plugins = coordinator.pluginsFor('target-refine');
       if (!boxes.length) return {available: plugins.length > 0, warnings: [], candidates: [], attempts: [] as PluginRef[]};
@@ -154,7 +163,7 @@ export async function recognizePlateRegion(
           candidates: plateCandidates(read.results, new Map([[original, frame.offsetSeconds]]), new Map(), options.defaultRegionPrefix), attempts: [] as PluginRef[]};
       }
       if (!plugins.length) return {available: false, warnings: ['当前没有可用的定向补读插件。'], candidates: [], attempts: [] as PluginRef[]};
-      const crops = await Promise.all(boxes.map((target, index) => cropFrame(target, `target-${index}.jpg`)));
+      const crops = await Promise.all(boxes.map((target, index) => cropFrame(padTargetBox(target), `target-${index}.jpg`)));
       const paths = crops.map(crop => crop.path);
       const geometry = new Map(crops.map(crop => [crop.path, crop.crop]));
       const read = await coordinator.stage('target-refine', paths, {crops: geometry, explicit: true, signal}, {path: original, boxes});

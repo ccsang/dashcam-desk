@@ -12,6 +12,7 @@ import {
   decodeCtcLogits,
   detectionRegions,
   disposeHyperlprSessions,
+  letterboxBgrToRgbNchw,
   parseImageDimensionsFromHeader,
   postprocessMultiTaskDetections,
   recognizeHyperlprOnnx,
@@ -193,6 +194,14 @@ void test('bundled ONNX HyperLPR3 engine passes healthCheck without Python and e
     });
     assert.equal(broken.length, 1);
     assert.match(broken[0].error ?? '', /^engine_error:/u);
+
+    // Verify batch containing both valid and corrupt images decodes in parallel and isolates errors cleanly.
+    const mixed = await recognizeHyperlprOnnx([imgPath, corruptPath], {
+      cacheKey: 'test-onnx-mixed',
+    });
+    assert.equal(mixed.length, 2);
+    assert.equal(mixed[0].error, undefined);
+    assert.match(mixed[1].error ?? '', /^engine_error:/u);
   } finally {
     await disposeHyperlprSessions();
     if (previousPython === undefined) delete process.env.HYPERLPR_PYTHON;
@@ -201,4 +210,38 @@ void test('bundled ONNX HyperLPR3 engine passes healthCheck without Python and e
     else process.env.LOCAL_OCR_CACHE_DIR = previousCacheDir;
     await rm(work, { recursive: true, force: true });
   }
+});
+
+void test('letterboxBgrToRgbNchw handles 1:1 fast path and scaled letterboxing accurately', () => {
+  const tile = new Uint8Array(640 * 640 * 3);
+  // Pixel (10, 20): B=51, G=102, R=255
+  const idx = (20 * 640 + 10) * 3;
+  tile[idx] = 51;
+  tile[idx + 1] = 102;
+  tile[idx + 2] = 255;
+  const direct = letterboxBgrToRgbNchw({ data: tile, width: 640, height: 640 }, 640);
+  assert.equal(direct.ratio, 1);
+  assert.equal(direct.left, 0);
+  assert.equal(direct.top, 0);
+  const plane = 640 * 640;
+  const pos = 20 * 640 + 10;
+  assert.ok(Math.abs(direct.tensor[pos] - 1) < 1e-6);
+  assert.ok(Math.abs(direct.tensor[plane + pos] - 102 / 255) < 1e-6);
+  assert.ok(Math.abs(direct.tensor[plane * 2 + pos] - 51 / 255) < 1e-6);
+
+  // Scaled 1280x640 uniform color -> center filled, top/bottom borders zeroed.
+  const wide = new Uint8Array(1280 * 640 * 3);
+  for (let i = 0; i < wide.length; i += 3) {
+    wide[i] = 0;
+    wide[i + 1] = 128;
+    wide[i + 2] = 255;
+  }
+  const scaled = letterboxBgrToRgbNchw({ data: wide, width: 1280, height: 640 }, 640);
+  assert.equal(scaled.ratio, 0.5);
+  assert.equal(scaled.left, 0);
+  assert.equal(scaled.top, 160);
+  assert.equal(scaled.tensor[0], 0);
+  assert.ok(Math.abs(scaled.tensor[200 * 640 + 100] - 1) < 1e-6);
+  assert.ok(Math.abs(scaled.tensor[plane + 200 * 640 + 100] - 128 / 255) < 1e-6);
+  assert.equal(scaled.tensor[plane * 2 + 200 * 640 + 100], 0);
 });

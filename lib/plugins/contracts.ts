@@ -119,6 +119,7 @@ export interface DesktopPluginManifest {
   coordinateSystem?: CoordinateSystem;
   needsNetwork?: boolean;
   stages?: PlateStage[];
+  acceptsTargetBoxes?: boolean;
   supportsRangeScan?: boolean;
   consumesImage?: boolean;
   materialSpec?: PlatformMaterialSpec;

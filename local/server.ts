@@ -157,6 +157,12 @@ if (!process.env.ACCIDANT_VT_SR_HELPER) {
     process.env.ACCIDANT_VT_SR_HELPER = bundledVtSr;
   }
 }
+if (!process.env.ACCIDANT_VISION_OCR_HELPER) {
+  const bundledVisionOcr = resolve(packageRoot, 'runtime/vision-ocr');
+  if ((await stat(bundledVisionOcr).catch(() => null))?.isFile()) {
+    process.env.ACCIDANT_VISION_OCR_HELPER = bundledVisionOcr;
+  }
+}
 const plugins = pluginProfile ? await PluginRegistry.open({
   profile: pluginProfile,
   builtins: selectHostBuiltinPlugins(),

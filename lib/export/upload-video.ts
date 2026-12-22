@@ -5,6 +5,7 @@ import {parseMp4Metadata} from '../media/mp4-metadata.ts';
 import {planUpload, type RequiredUploadRange} from './upload-plan.ts';
 import {assessUploadQuality} from './upload-quality.ts';
 import {hasConstantFrameRate} from './exact-frame.ts';
+import {probeFfmpegCapabilities} from './ffmpeg-capabilities.ts';
 import {videoKeyframes} from './range-info.ts';
 import {formatVideoLimitMb, MAX_ALLOWED_VIDEO_BUDGET_BYTES, UPLOAD_TARGET_BYTES} from './upload-budget.ts';
 
@@ -53,6 +54,7 @@ export interface UploadOptions {
   contextSeconds?: number;
   onProgress?: (stage: string) => void;
   preprobedMedia?: UploadMedia;
+  preferHardwareEncoding?: boolean;
 }
 
 function targetFpsFrom(options: UploadOptions): number {
@@ -114,6 +116,66 @@ async function encodeUploadVideo(ffmpeg:string,source:string,destination:string,
   let bitrate=plan.targetVideoBitrate;
   const height=Math.min(media.height,bitrate>=20_000_000?2160:bitrate>=8_000_000?1440:1080);
   const passLog=join(workDirectory,'upload-pass');
+  const caps=options.preferHardwareEncoding===false?null:await probeFfmpegCapabilities(ffmpeg);
+  const canUseVtEncoder=Boolean(caps&&(codec==='hevc'?caps.hevcVideotoolbox:caps.h264Videotoolbox));
+  if(canUseVtEncoder){
+    const canZeroCopy=Boolean(caps!.videotoolboxHwaccel&&(media.codec==='h264'||media.codec==='hevc')&&(height>=media.height||caps!.scaleVt));
+    let useZeroCopy=canZeroCopy;
+    let vtBitrate=plan.targetVideoBitrate;
+    let hardwareFailed=false;
+    for(let attempt=1;attempt<=3;attempt++){
+      if(vtBitrate<plan.minimumVideoBitrate)break;
+      const runVtAttempt=async(zeroCopy:boolean)=>{
+        const vtInputArgs=[
+          '-hide_banner','-loglevel','error','-y',
+          ...(zeroCopy?['-hwaccel','videotoolbox','-hwaccel_output_format','videotoolbox_vld']:[]),
+          '-ss',plan.startOffsetSeconds.toFixed(6),'-i',source,'-t',plan.plannedDurationSeconds.toFixed(6),
+        ];
+        const vtFilter=zeroCopy
+          ?(height<media.height?`fps=${targetFps}:start_time=0,scale_vt=w=-2:h=${height}`:`fps=${targetFps}:start_time=0`)
+          :`fps=${targetFps}:start_time=0,scale=-2:${height}:force_original_aspect_ratio=decrease`;
+        const vtVideoArgs=[
+          '-map','0:v:0',
+          '-c:v',codec==='hevc'?'hevc_videotoolbox':'h264_videotoolbox',
+          '-profile:v',codec==='hevc'?'main':'high',
+          '-spatial_aq','1','-prio_speed','1',
+          '-b:v',String(vtBitrate),
+          '-maxrate',String(Math.floor(vtBitrate*1.05)),
+          '-bufsize',String(vtBitrate*2),
+          '-vf',vtFilter,
+          '-r',String(targetFps),
+          ...(zeroCopy?[]:['-pix_fmt','yuv420p']),
+          ...(codec==='hevc'?['-tag:v','hvc1']:[]),
+        ];
+        await run(ffmpeg,[...vtInputArgs,...vtVideoArgs,...audioArgs,'-movflags','+faststart',destination]);
+      };
+      try{
+        await runVtAttempt(useZeroCopy);
+      }catch{
+        if(useZeroCopy){
+          useZeroCopy=false;
+          try{
+            await runVtAttempt(false);
+          }catch{
+            hardwareFailed=true;
+            break;
+          }
+        }else{
+          hardwareFailed=true;
+          break;
+        }
+      }
+      const size=(await stat(destination)).size;
+      if(withinVideoLimit(size,targetBytes,hardLimitBytes)){
+        return {...await verify(),...plan,targetBytes,encodingMode:codec==='h264'?'videotoolbox-h264':'videotoolbox-hevc',attempts:attempt};
+      }
+      vtBitrate=Math.floor(vtBitrate*(effectiveBudget/size)*0.94);
+    }
+    if(hardwareFailed||vtBitrate<plan.minimumVideoBitrate){
+      // Fall back to software encoder for unsupported streams or tight bitrate floors.
+    }
+    bitrate=plan.targetVideoBitrate;
+  }
   try {
     for(let attempt=1;attempt<=3;attempt++) {
       if(bitrate<plan.minimumVideoBitrate)throw new Error('视频时长过长，当前大小预算不足以保留清晰画面。请缩短上下文。');

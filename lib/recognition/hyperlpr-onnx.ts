@@ -206,21 +206,30 @@ export async function getHyperlprSessions(modelDir: string) {
         importOnnxRuntime(),
         computeModelSetHash(modelDir),
       ]);
-      const sessionOptions = {
+      const baseSessionOptions = {
         executionProviders: ['cpu'],
         intraOpNumThreads: Math.min(4, Math.max(1, cpus().length)),
         interOpNumThreads: 1,
         logSeverityLevel: 3,
       };
+      const detectorPath = join(modelDir, HYPERLPR3_MODEL_FILES.detector.name);
+      const recognizerPath = join(modelDir, HYPERLPR3_MODEL_FILES.recognizer.name);
+      const createDetector = async (): Promise<OnnxSession> => {
+        if (process.platform === 'darwin' && process.env.HYPERLPR_DISABLE_COREML !== '1') {
+          try {
+            return await ort.InferenceSession.create(detectorPath, {
+              ...baseSessionOptions,
+              executionProviders: ['coreml', 'cpu'],
+            });
+          } catch {
+            // Fall back cleanly to CPU when CoreML initialization fails.
+          }
+        }
+        return ort.InferenceSession.create(detectorPath, baseSessionOptions);
+      };
       const [detector, recognizer] = await Promise.all([
-        ort.InferenceSession.create(
-          join(modelDir, HYPERLPR3_MODEL_FILES.detector.name),
-          sessionOptions,
-        ),
-        ort.InferenceSession.create(
-          join(modelDir, HYPERLPR3_MODEL_FILES.recognizer.name),
-          sessionOptions,
-        ),
+        createDetector(),
+        ort.InferenceSession.create(recognizerPath, baseSessionOptions),
       ]);
       return { ort, detector, recognizer, modelHash };
     })().catch((error) => {
@@ -477,73 +486,116 @@ function cropBgrImage(
   return { data: out, width: cw, height: ch };
 }
 
-function sampleBilinearBgr(
+function fillRegionLetterboxRgbNchw(
   image: BgrImage,
-  sx: number,
-  sy: number,
-): [number, number, number] {
-  const maxX = image.width - 1;
-  const maxY = image.height - 1;
-  const cx = sx < 0 ? 0 : sx > maxX ? maxX : sx;
-  const cy = sy < 0 ? 0 : sy > maxY ? maxY : sy;
-  const x0 = Math.floor(cx);
-  const y0 = Math.floor(cy);
-  const x1 = x0 < maxX ? x0 + 1 : maxX;
-  const y1 = y0 < maxY ? y0 + 1 : maxY;
-  const fx = cx - x0;
-  const fy = cy - y0;
-  const w00 = (1 - fx) * (1 - fy);
-  const w10 = fx * (1 - fy);
-  const w01 = (1 - fx) * fy;
-  const w11 = fx * fy;
-
-  const i00 = (y0 * image.width + x0) * 3;
-  const i10 = (y0 * image.width + x1) * 3;
-  const i01 = (y1 * image.width + x0) * 3;
-  const i11 = (y1 * image.width + x1) * 3;
+  rx: number,
+  ry: number,
+  cw: number,
+  ch: number,
+  targetSize: number,
+  tensor: Float32Array,
+): { ratio: number; left: number; top: number } {
+  const plane = targetSize * targetSize;
+  const plane2 = plane * 2;
+  const inv255 = 1 / 255;
+  const imgW = image.width;
   const d = image.data;
 
-  return [
-    d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11,
-    d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11,
-    d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11,
-  ];
+  // 1:1 fast path: hits all 640x640 sliding windows with zero crop/interpolation overhead.
+  if (cw === targetSize && ch === targetSize) {
+    for (let dy = 0; dy < targetSize; dy++) {
+      let srcIdx = ((ry + dy) * imgW + rx) * 3;
+      let dstIdx = dy * targetSize;
+      for (let dx = 0; dx < targetSize; dx++, srcIdx += 3, dstIdx++) {
+        tensor[dstIdx] = d[srcIdx + 2] * inv255;
+        tensor[plane + dstIdx] = d[srcIdx + 1] * inv255;
+        tensor[plane2 + dstIdx] = d[srcIdx] * inv255;
+      }
+    }
+    return { ratio: 1, left: 0, top: 0 };
+  }
+
+  const ratio = Math.min(targetSize / ch, targetSize / cw);
+  const newH = Math.trunc(ch * ratio);
+  const newW = Math.trunc(cw * ratio);
+  const top = Math.trunc((targetSize - newH) / 2);
+  const left = Math.trunc((targetSize - newW) / 2);
+
+  if (top > 0 || left > 0 || newW < targetSize || newH < targetSize) {
+    tensor.fill(0);
+  }
+  if (newW <= 0 || newH <= 0) {
+    return { ratio, left, top };
+  }
+
+  const maxX = cw - 1;
+  const maxY = ch - 1;
+  const scaleX = cw / newW;
+  const scaleY = ch / newH;
+
+  const x0Arr = new Int32Array(newW);
+  const x1Arr = new Int32Array(newW);
+  const fxArr = new Float32Array(newW);
+  for (let dx = 0; dx < newW; dx++) {
+    let sx = (dx + 0.5) * scaleX - 0.5;
+    if (sx < 0) sx = 0;
+    else if (sx > maxX) sx = maxX;
+    const x0 = Math.floor(sx);
+    const x1 = x0 < maxX ? x0 + 1 : maxX;
+    x0Arr[dx] = (rx + x0) * 3;
+    x1Arr[dx] = (rx + x1) * 3;
+    fxArr[dx] = sx - x0;
+  }
+
+  const srcStride = imgW * 3;
+  for (let dy = 0; dy < newH; dy++) {
+    let sy = (dy + 0.5) * scaleY - 0.5;
+    if (sy < 0) sy = 0;
+    else if (sy > maxY) sy = maxY;
+    const y0 = Math.floor(sy);
+    const y1 = y0 < maxY ? y0 + 1 : maxY;
+    const fy = sy - y0;
+    const invFy = 1 - fy;
+    const row0 = (ry + y0) * srcStride;
+    const row1 = (ry + y1) * srcStride;
+    const outRow = (top + dy) * targetSize + left;
+    for (let dx = 0; dx < newW; dx++) {
+      const fx = fxArr[dx];
+      const invFx = 1 - fx;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
+      const w11 = fx * fy;
+      const ox0 = x0Arr[dx];
+      const ox1 = x1Arr[dx];
+      const i00 = row0 + ox0;
+      const i10 = row0 + ox1;
+      const i01 = row1 + ox0;
+      const i11 = row1 + ox1;
+      const offset = outRow + dx;
+      tensor[offset] = (d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11) * inv255;
+      tensor[plane + offset] = (d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11) * inv255;
+      tensor[plane2 + offset] = (d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11) * inv255;
+    }
+  }
+
+  return { ratio, left, top };
 }
 
 export function letterboxBgrToRgbNchw(
   image: BgrImage,
   targetSize = 640,
 ): { tensor: Float32Array; ratio: number; left: number; top: number } {
-  const ratio = Math.min(targetSize / image.height, targetSize / image.width);
-  const newH = Math.trunc(image.height * ratio);
-  const newW = Math.trunc(image.width * ratio);
-  const top = Math.trunc((targetSize - newH) / 2);
-  const left = Math.trunc((targetSize - newW) / 2);
-
-  const plane = targetSize * targetSize;
-  const tensor = new Float32Array(3 * plane);
-  if (newW <= 0 || newH <= 0) {
-    return { tensor, ratio, left, top };
-  }
-
-  const scaleX = image.width / newW;
-  const scaleY = image.height / newH;
-  const inv255 = 1 / 255;
-
-  for (let dy = 0; dy < newH; dy++) {
-    const outY = top + dy;
-    const sy = (dy + 0.5) * scaleY - 0.5;
-    for (let dx = 0; dx < newW; dx++) {
-      const outX = left + dx;
-      const sx = (dx + 0.5) * scaleX - 0.5;
-      const [b, g, r] = sampleBilinearBgr(image, sx, sy);
-      const offset = outY * targetSize + outX;
-      tensor[offset] = r * inv255;
-      tensor[plane + offset] = g * inv255;
-      tensor[plane * 2 + offset] = b * inv255;
-    }
-  }
-
+  const tensor = new Float32Array(3 * targetSize * targetSize);
+  const { ratio, left, top } = fillRegionLetterboxRgbNchw(
+    image,
+    0,
+    0,
+    image.width,
+    image.height,
+    targetSize,
+    tensor,
+  );
   return { tensor, ratio, left, top };
 }
 
@@ -719,18 +771,45 @@ export function warpPerspectiveCropBgr(
   const hInv = solveHomography(dstPts, pts);
   if (!hInv) return null;
 
+  const maxX = image.width - 1;
+  const maxY = image.height - 1;
+  const srcStride = image.width * 3;
+  const d = image.data;
   const out = new Uint8Array(cropW * cropH * 3);
   for (let dy = 0; dy < cropH; dy++) {
     for (let dx = 0; dx < cropW; dx++) {
       const denom = hInv[6] * dx + hInv[7] * dy + hInv[8];
       const safeDenom = Math.abs(denom) < 1e-12 ? 1e-12 : denom;
-      const sx = (hInv[0] * dx + hInv[1] * dy + hInv[2]) / safeDenom;
-      const sy = (hInv[3] * dx + hInv[4] * dy + hInv[5]) / safeDenom;
-      const [b, g, r] = sampleBilinearBgr(image, sx, sy);
+      let sx = (hInv[0] * dx + hInv[1] * dy + hInv[2]) / safeDenom;
+      let sy = (hInv[3] * dx + hInv[4] * dy + hInv[5]) / safeDenom;
+      if (sx < 0) sx = 0;
+      else if (sx > maxX) sx = maxX;
+      if (sy < 0) sy = 0;
+      else if (sy > maxY) sy = maxY;
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      const x1 = x0 < maxX ? x0 + 1 : maxX;
+      const y1 = y0 < maxY ? y0 + 1 : maxY;
+      const fx = sx - x0;
+      const fy = sy - y0;
+      const invFx = 1 - fx;
+      const invFy = 1 - fy;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
+      const w11 = fx * fy;
+      const row0 = y0 * srcStride;
+      const row1 = y1 * srcStride;
+      const ox0 = x0 * 3;
+      const ox1 = x1 * 3;
+      const i00 = row0 + ox0;
+      const i10 = row0 + ox1;
+      const i01 = row1 + ox0;
+      const i11 = row1 + ox1;
       const idx = (dy * cropW + dx) * 3;
-      out[idx] = Math.round(b);
-      out[idx + 1] = Math.round(g);
-      out[idx + 2] = Math.round(r);
+      out[idx] = Math.round(d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11);
+      out[idx + 1] = Math.round(d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11);
+      out[idx + 2] = Math.round(d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11);
     }
   }
 
@@ -749,19 +828,61 @@ export function encodePlateCropToBgrNchw(crop: BgrImage): {
   const resizedW = ratioImgH > imgW ? imgW : Math.trunc(ratioImgH);
 
   const plane = imgH * imgW;
+  const plane2 = plane * 2;
   const tensor = new Float32Array(3 * plane);
   const scaleX = crop.width / resizedW;
   const scaleY = crop.height / imgH;
+  const maxX = crop.width - 1;
+  const maxY = crop.height - 1;
+  const srcStride = crop.width * 3;
+  const d = crop.data;
+  const inv1275 = 1 / 127.5;
+
+  const x0Arr = new Int32Array(resizedW);
+  const x1Arr = new Int32Array(resizedW);
+  const fxArr = new Float32Array(resizedW);
+  for (let x = 0; x < resizedW; x++) {
+    let sx = (x + 0.5) * scaleX - 0.5;
+    if (sx < 0) sx = 0;
+    else if (sx > maxX) sx = maxX;
+    const x0 = Math.floor(sx);
+    const x1 = x0 < maxX ? x0 + 1 : maxX;
+    x0Arr[x] = x0 * 3;
+    x1Arr[x] = x1 * 3;
+    fxArr[x] = sx - x0;
+  }
 
   for (let y = 0; y < imgH; y++) {
-    const sy = (y + 0.5) * scaleY - 0.5;
+    let sy = (y + 0.5) * scaleY - 0.5;
+    if (sy < 0) sy = 0;
+    else if (sy > maxY) sy = maxY;
+    const y0 = Math.floor(sy);
+    const y1 = y0 < maxY ? y0 + 1 : maxY;
+    const fy = sy - y0;
+    const invFy = 1 - fy;
+    const row0 = y0 * srcStride;
+    const row1 = y1 * srcStride;
+    const outRow = y * imgW;
     for (let x = 0; x < resizedW; x++) {
-      const sx = (x + 0.5) * scaleX - 0.5;
-      const [b, g, r] = sampleBilinearBgr(crop, sx, sy);
-      const pos = y * imgW + x;
-      tensor[pos] = (b - 127.5) / 127.5;
-      tensor[plane + pos] = (g - 127.5) / 127.5;
-      tensor[plane * 2 + pos] = (r - 127.5) / 127.5;
+      const fx = fxArr[x];
+      const invFx = 1 - fx;
+      const w00 = invFx * invFy;
+      const w10 = fx * invFy;
+      const w01 = invFx * fy;
+      const w11 = fx * fy;
+      const ox0 = x0Arr[x];
+      const ox1 = x1Arr[x];
+      const i00 = row0 + ox0;
+      const i10 = row0 + ox1;
+      const i01 = row1 + ox0;
+      const i11 = row1 + ox1;
+      const pos = outRow + x;
+      const b = d[i00] * w00 + d[i10] * w10 + d[i01] * w01 + d[i11] * w11;
+      const g = d[i00 + 1] * w00 + d[i10 + 1] * w10 + d[i01 + 1] * w01 + d[i11 + 1] * w11;
+      const r = d[i00 + 2] * w00 + d[i10 + 2] * w10 + d[i01 + 2] * w01 + d[i11 + 2] * w11;
+      tensor[pos] = (b - 127.5) * inv1275;
+      tensor[plane + pos] = (g - 127.5) * inv1275;
+      tensor[plane2 + pos] = (r - 127.5) * inv1275;
     }
   }
 
@@ -827,9 +948,14 @@ async function recognizePlatePatch(
   );
 }
 
-async function detectAndRecognizeBgr(
+async function detectAndRecognizeRegion(
   sessions: { ort: OnnxRuntimeModule; detector: OnnxSession; recognizer: OnnxSession },
-  crop: BgrImage,
+  image: BgrImage,
+  rx: number,
+  ry: number,
+  cw: number,
+  ch: number,
+  detectorTensor: Float32Array,
 ): Promise<{
   detected: Array<{ box: [number, number, number, number]; score: number }>;
   recognized: Array<{
@@ -838,11 +964,19 @@ async function detectAndRecognizeBgr(
     box: [number, number, number, number];
   }>;
 }> {
-  const { tensor, ratio, left, top } = letterboxBgrToRgbNchw(crop, 640);
+  const { ratio, left, top } = fillRegionLetterboxRgbNchw(
+    image,
+    rx,
+    ry,
+    cw,
+    ch,
+    640,
+    detectorTensor,
+  );
   const detInputName = sessions.detector.inputNames[0] ?? 'input';
   const detOutputName = sessions.detector.outputNames[0] ?? 'output';
   const detOutMap = await sessions.detector.run({
-    [detInputName]: new sessions.ort.Tensor('float32', tensor, [1, 3, 640, 640]),
+    [detInputName]: new sessions.ort.Tensor('float32', detectorTensor, [1, 3, 640, 640]),
   });
   const detTensor = detOutMap[detOutputName];
   if (!detTensor || detTensor.dims.length < 3) {
@@ -871,8 +1005,8 @@ async function detectAndRecognizeBgr(
       det.score > 1 ||
       det.x1 < 0 ||
       det.y1 < 0 ||
-      det.x2 > crop.width ||
-      det.y2 > crop.height ||
+      det.x2 > cw ||
+      det.y2 > ch ||
       det.x2 <= det.x1 ||
       det.y2 <= det.y1
     ) {
@@ -882,7 +1016,11 @@ async function detectAndRecognizeBgr(
     const box: [number, number, number, number] = [det.x1, det.y1, det.x2, det.y2];
     detected.push({ box, score: det.score });
 
-    const pad = warpPerspectiveCropBgr(crop, det.landmarks);
+    const shiftedLandmarks: Array<[number, number]> =
+      rx === 0 && ry === 0
+        ? det.landmarks
+        : det.landmarks.map(([lx, ly]) => [rx + lx, ry + ly]);
+    const pad = warpPerspectiveCropBgr(image, shiftedLandmarks);
     if (!pad) continue;
 
     let text = '';
@@ -932,16 +1070,15 @@ function toNormalizedBox(
   };
 }
 
-async function analyzeSingleImage(
+async function analyzeDecodedImage(
   imagePath: string,
+  image: BgrImage,
   sessions: { ort: OnnxRuntimeModule; detector: OnnxSession; recognizer: OnnxSession },
   threshold: number,
-  ffmpegPath: string,
+  detectorTensor: Float32Array,
   signal?: AbortSignal,
 ): Promise<VisionResult> {
   try {
-    signal?.throwIfAborted();
-    const image = await decodeImageToBgr(imagePath, ffmpegPath, signal);
     const regions: HyperLprRegion[] = [];
     const observations: HyperLprObservation[] = [];
 
@@ -950,11 +1087,15 @@ async function analyzeSingleImage(
       const cw = rRight - rx;
       const ch = rBottom - ry;
       if (Math.min(cw, ch) < 32) continue;
-      const crop =
-        rx === 0 && ry === 0 && cw === image.width && ch === image.height
-          ? image
-          : cropBgrImage(image, rx, ry, rRight, rBottom);
-      const { detected, recognized } = await detectAndRecognizeBgr(sessions, crop);
+      const { detected, recognized } = await detectAndRecognizeRegion(
+        sessions,
+        image,
+        rx,
+        ry,
+        cw,
+        ch,
+        detectorTensor,
+      );
 
       const detectedRegions: HyperLprRegion[] = [];
       for (const det of detected) {
@@ -1038,8 +1179,15 @@ async function analyzeSingleImage(
       const y3 = Math.min(image.height, Math.trunc((1 - bottom + regionBox.height) * image.height));
       if (Math.min(x3 - x0, y3 - y0) < 32) continue;
 
-      const patch = cropBgrImage(image, x0, y0, x3, y3);
-      const { recognized } = await detectAndRecognizeBgr(sessions, patch);
+      const { recognized } = await detectAndRecognizeRegion(
+        sessions,
+        image,
+        x0,
+        y0,
+        x3 - x0,
+        y3 - y0,
+        detectorTensor,
+      );
       for (const rec of recognized) {
         if (rec.confidence < threshold || !PLATE_TEXT_PATTERN.test(rec.text)) continue;
         const normalized = toNormalizedBox(
@@ -1095,11 +1243,39 @@ export async function recognizeHyperlprOnnx(
     cacheNamespace,
     resolve(process.env.LOCAL_OCR_CACHE_DIR || '.data/cache/ocr'),
     async (missing) => {
+      options.signal?.throwIfAborted();
+      // Decode all frames in the batch concurrently; run ONNX inference sequentially with a shared tensor buffer.
+      const decoded = await Promise.all(
+        missing.map((path) =>
+          decodeImageToBgr(path, ffmpegPath, options.signal).then(
+            (image) => ({ ok: true as const, path, image }),
+            (error: unknown) => ({ ok: false as const, path, error }),
+          ),
+        ),
+      );
+      const detectorTensor = new Float32Array(3 * 640 * 640);
       const results: VisionResult[] = [];
-      for (const path of missing) {
+      for (const item of decoded) {
         options.signal?.throwIfAborted();
+        if (!item.ok) {
+          const name = item.error instanceof Error ? item.error.constructor.name : 'Error';
+          results.push({
+            path: item.path,
+            observations: [],
+            error: `engine_error:${name}`,
+            engine: 'hyperlpr3',
+          });
+          continue;
+        }
         results.push(
-          await analyzeSingleImage(path, sessions, threshold, ffmpegPath, options.signal),
+          await analyzeDecodedImage(
+            item.path,
+            item.image,
+            sessions,
+            threshold,
+            detectorTensor,
+            options.signal,
+          ),
         );
       }
       return results;

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { exactFrame } from './exact-frame.ts';
+import { exactCfrReferencePoints, resolveExactFramePoint } from './exact-frame.ts';
 
 /** Local compression-loss screen. Thresholds do not establish human legibility. */
 export function compareDetail(
@@ -71,18 +71,76 @@ export function compareDetail(
   };
 }
 
-function gray(
-  jpeg: Buffer,
+const QUALITY_DECODE_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = Array.from<R>({ length: items.length });
+  let cursor = 0;
+  let failed = false;
+  const workerCount = Math.min(limit, items.length);
+  const outcomes = await Promise.allSettled(
+    Array.from({ length: workerCount }, async () => {
+      while (!failed && cursor < items.length) {
+        const index = cursor++;
+        try {
+          results[index] = await worker(items[index]);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      }
+    }),
+  );
+  const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+  if (firstFailure?.status === 'rejected') throw firstFailure.reason;
+  return results;
+}
+
+function pipeInputFormatArgs(imageBytes: Buffer): readonly string[] {
+  if (imageBytes.length >= 2 && imageBytes[0] === 0xff && imageBytes[1] === 0xd8) {
+    return ['-f', 'image2pipe', '-c:v', 'mjpeg'];
+  }
+  if (
+    imageBytes.length >= 4 &&
+    imageBytes[0] === 0x89 &&
+    imageBytes[1] === 0x50 &&
+    imageBytes[2] === 0x4e &&
+    imageBytes[3] === 0x47
+  ) {
+    return ['-f', 'png_pipe', '-c:v', 'png'];
+  }
+  if (
+    imageBytes.length >= 12 &&
+    imageBytes.subarray(0, 4).equals(Buffer.from('RIFF')) &&
+    imageBytes.subarray(8, 12).equals(Buffer.from('WEBP'))
+  ) {
+    return ['-f', 'webp_pipe', '-c:v', 'webp'];
+  }
+  return [];
+}
+
+export function gray(
+  imageBytes: Buffer,
   width: number,
   height: number,
-  ffmpeg: string,
+  ffmpeg = 'ffmpeg',
 ): Promise<Buffer> {
+  if (!imageBytes.length) {
+    return Promise.reject(new Error('待检测画面数据为空。'));
+  }
+  const frameBytes = width * height;
   return new Promise((resolve, reject) => {
     const child = execFile(
       ffmpeg,
       [
         '-v',
         'error',
+        ...pipeInputFormatArgs(imageBytes),
         '-i',
         'pipe:0',
         '-vf',
@@ -93,11 +151,51 @@ function gray(
         'rawvideo',
         'pipe:1',
       ],
-      { encoding: 'buffer', maxBuffer: width * height + 1024, timeout: 30_000, windowsHide: true },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      { encoding: 'buffer', maxBuffer: frameBytes + 4096, timeout: 30_000, windowsHide: true },
+      (error, stdout) =>
+        error || stdout.length !== frameBytes
+          ? reject(error ?? new Error('待检测画面灰度解码尺寸不匹配。'))
+          : resolve(stdout),
     );
     child.stdin?.on('error', () => {});
-    child.stdin?.end(jpeg);
+    child.stdin?.end(imageBytes);
+  });
+}
+
+function decodeVideoFrameGray(
+  ffmpeg: string,
+  videoPath: string,
+  offsetSeconds: number,
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  const frameBytes = width * height;
+  return new Promise((resolve, reject) => {
+    execFile(
+      ffmpeg,
+      [
+        '-v',
+        'error',
+        '-ss',
+        String(Math.max(0, offsetSeconds - 0.000001)),
+        '-i',
+        videoPath,
+        '-map',
+        '0:v:0',
+        '-vf',
+        `scale=${width}:${height},format=gray`,
+        '-frames:v',
+        '1',
+        '-f',
+        'rawvideo',
+        'pipe:1',
+      ],
+      { encoding: 'buffer', maxBuffer: frameBytes + 4096, timeout: 60_000, windowsHide: true },
+      (error, stdout) =>
+        error || stdout.length !== frameBytes
+          ? reject(error ?? new Error('视频帧灰度解码失败。'))
+          : resolve(stdout),
+    );
   });
 }
 
@@ -176,34 +274,51 @@ export async function assessUploadQuality(
       status: 'unavailable' as const,
     };
   }
-  const uploadedFrames = await Promise.all(
-    uniqueOffsets.map(async (offset) => ({
+  const uploadedPoints = await mapWithConcurrency(
+    uniqueOffsets,
+    QUALITY_DECODE_CONCURRENCY,
+    async (offset) => ({
       offset,
-      uploaded: await exactFrame(output, Math.max(0, offset - startOffset), ffmpeg),
-    })),
+      uploaded: await resolveExactFramePoint(output, Math.max(0, offset - startOffset)),
+    }),
   );
-  const refGrayMap = normalizedToTargetFps
-    ? await normalizedReferencesGray(
+  let refGrayMap: Map<number, Buffer> | null = null;
+  if (normalizedToTargetFps) {
+    const uniqueFrameIndices = [...new Set(uploadedPoints.map((item) => item.uploaded.frameIndex))];
+    const cfrMap = await exactCfrReferencePoints(source, fps, startOffset, uniqueFrameIndices);
+    if (cfrMap) {
+      const entries = await mapWithConcurrency(
+        uniqueFrameIndices,
+        QUALITY_DECODE_CONCURRENCY,
+        async (idx) =>
+          [idx, await decodeVideoFrameGray(ffmpeg, source, cfrMap.get(idx)!.offsetSeconds, width, height)] as const,
+      );
+      refGrayMap = new Map(entries);
+    } else {
+      refGrayMap = await normalizedReferencesGray(
         ffmpeg,
         source,
         startOffset,
-        uploadedFrames.map((item) => item.uploaded.frameIndex),
+        uniqueFrameIndices,
         width,
         height,
         fps,
-      )
-    : null;
-  const frames = await Promise.all(
-    uploadedFrames.map(async ({ offset, uploaded }) => {
+      );
+    }
+  }
+  const frames = await mapWithConcurrency(
+    uploadedPoints,
+    QUALITY_DECODE_CONCURRENCY,
+    async ({ offset, uploaded }) => {
       const sourceTime = startOffset + uploaded.offsetSeconds;
       const original = normalizedToTargetFps
         ? null
-        : await exactFrame(source, sourceTime, ffmpeg);
+        : await resolveExactFramePoint(source, sourceTime);
       const [a, b] = await Promise.all([
         refGrayMap
           ? Promise.resolve(refGrayMap.get(uploaded.frameIndex)!)
-          : gray(original!.jpeg, width, height, ffmpeg),
-        gray(uploaded.jpeg, width, height, ffmpeg),
+          : decodeVideoFrameGray(ffmpeg, source, original!.offsetSeconds, width, height),
+        decodeVideoFrameGray(ffmpeg, output, uploaded.offsetSeconds, width, height),
       ]);
       return {
         requestedSourceOffset: offset,
@@ -215,7 +330,7 @@ export async function assessUploadQuality(
         outputOffset: uploaded.offsetSeconds,
         ...compareDetail(a, b, width, height, ssimFloor),
       };
-    }),
+    },
   );
   return {
     method: 'native-resolution-tile-ssim-v1',

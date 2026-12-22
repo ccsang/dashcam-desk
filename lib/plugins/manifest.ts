@@ -92,7 +92,7 @@ const validate = ajv.compile<DesktopPluginManifest>(object({
   entry: text(160), minHostVersion: {...text(28), pattern: semver.source},
   publisher: object({id: text(100), keyId: text(100)}, ['id']), signature: {...text(100), pattern: '^[A-Za-z0-9+/]{86}==$'},
   capabilities: {...list({enum: geoCapabilities}, 2), minItems: 1}, coordinateSystem: {enum: coordinateSystems}, needsNetwork: {type: 'boolean'},
-  stages: {...list({enum: plateStages}, 4), minItems: 1}, supportsRangeScan: {type: 'boolean'}, consumesImage: {type: 'boolean'},
+  stages: {...list({enum: plateStages}, 4), minItems: 1}, acceptsTargetBoxes: {type: 'boolean'}, supportsRangeScan: {type: 'boolean'}, consumesImage: {type: 'boolean'},
   materialSpec: materialSpecSchema,
   onboarding: onboardingSchema,
 }, ['id', 'name', 'version', 'hostApi', 'runtime', 'provides', 'configSchema']));
@@ -182,6 +182,7 @@ export function validateManifest(
   if (value.licenseUrl) publicHttpsOrigin(new URL(value.licenseUrl).origin, allowLoopbackForTest);
   if ((geo !== Boolean(value.capabilities && value.coordinateSystem)) || (!geo && (value.capabilities || value.coordinateSystem)) ||
       (plate !== Boolean(value.stages)) || (plate && (value.supportsRangeScan === undefined || value.consumesImage === undefined)) ||
+      (!plate && value.acceptsTargetBoxes !== undefined) ||
       (value.supportsRangeScan && !value.stages?.some(stage => stage === 'full-frame' || stage === 'scene-ocr')) ||
       (!material && value.materialSpec !== undefined) || (external && material && !value.materialSpec) ||
       (!transport && value.onboarding !== undefined))

@@ -283,8 +283,9 @@ async function packageApp(output) {
     let bundledNodeDest = null;
     let bundledFfmpegDest = null;
     let bundledVtSrDest = null;
+    let bundledVisionOcrDest = null;
     const runtimeDir = join(resources, 'runtime');
-    if (bundledNodeSrc || bundledFfmpegSrc || process.arch === 'arm64') {
+    if (bundledNodeSrc || bundledFfmpegSrc || process.platform === 'darwin') {
       await mkdir(runtimeDir, { recursive: true });
       if (bundledNodeSrc) {
         bundledNodeDest = join(runtimeDir, 'node');
@@ -295,6 +296,21 @@ async function packageApp(output) {
         bundledFfmpegDest = join(runtimeDir, 'ffmpeg');
         await copyFile(bundledFfmpegSrc, bundledFfmpegDest);
         await chmod(bundledFfmpegDest, 0o755);
+      }
+      if (process.platform === 'darwin') {
+        bundledVisionOcrDest = join(runtimeDir, 'vision-ocr');
+        execFileSync('/usr/bin/clang', [
+          '-O2',
+          '-fobjc-arc',
+          '-mmacosx-version-min=13.0',
+          '-framework', 'Foundation',
+          '-framework', 'CoreGraphics',
+          '-framework', 'ImageIO',
+          '-framework', 'Vision',
+          join(root, 'scripts/vision-ocr.m'),
+          '-o', bundledVisionOcrDest,
+        ], { stdio: 'inherit' });
+        await chmod(bundledVisionOcrDest, 0o755);
       }
       if (process.arch === 'arm64') {
         bundledVtSrDest = join(runtimeDir, 'vt-sr-ocr');
@@ -376,6 +392,7 @@ async function packageApp(output) {
     for (const binding of nativeBindings) sign(binding);
     if (bundledNodeDest) sign(bundledNodeDest, join(root, 'desktop/mygo/entitlements-node.plist'));
     if (bundledFfmpegDest) sign(bundledFfmpegDest);
+    if (bundledVisionOcrDest) sign(bundledVisionOcrDest);
     if (bundledVtSrDest) sign(bundledVtSrDest);
     sign(app);
     const requirement = productionSigning ? [

@@ -52,9 +52,8 @@ export class PlateRecognitionCoordinator {
       }, undefined, {batchSize: 1});
     return {results};
   }
-  private async run(tasks: Array<{plugin: ActivePlugin<'plate.recognizer@1'>; stage: PlateStage; paths: string[]}>, options: PlateInput,
-    targetBoxes?: NormalizedBox[]) {
-    const outcomes = await Promise.all(tasks.map(async ({plugin, stage, paths}) => {
+  private async run(tasks: Array<{plugin: ActivePlugin<'plate.recognizer@1'>; stage: PlateStage; paths: string[]; targetBoxes?: NormalizedBox[]}>, options: PlateInput) {
+    const outcomes = await Promise.all(tasks.map(async ({plugin, stage, paths, targetBoxes}) => {
       const error = `${plugin.ref.name} 暂不可用。`;
       try {
         options.signal?.throwIfAborted();
@@ -89,9 +88,16 @@ export class PlateRecognitionCoordinator {
   }
   stage(stage: PlateStage, paths: string[], options: PlateInput, trustedTarget?: {path: string; boxes: NormalizedBox[]}) {
     const tasks = this.entries.filter(entry => entry.manifest.stages?.includes(stage) &&
-      (entry.manifest.runtime !== 'quickjs-wasm' || options.explicit)).map(plugin => ({plugin, stage,
-      paths: trustedTarget && plugin.manifest.runtime !== 'quickjs-wasm' ? [trustedTarget.path] : paths}));
-    return this.run(tasks, options, trustedTarget?.boxes);
+      (entry.manifest.runtime !== 'quickjs-wasm' || options.explicit)).map(plugin => {
+      const usesTargetBoxes = Boolean(trustedTarget && plugin.manifest.runtime !== 'quickjs-wasm' && plugin.manifest.acceptsTargetBoxes);
+      return {
+        plugin,
+        stage,
+        paths: usesTargetBoxes && trustedTarget ? [trustedTarget.path] : paths,
+        targetBoxes: usesTargetBoxes && trustedTarget ? trustedTarget.boxes : undefined,
+      };
+    });
+    return this.run(tasks, options);
   }
   pluginsFor(stage: PlateStage): PluginRef[] {
     return this.entries.filter(entry => entry.manifest.stages?.includes(stage)).map(entry => entry.ref);

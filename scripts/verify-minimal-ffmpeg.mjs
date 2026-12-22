@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -213,6 +214,113 @@ try {
     frameJpg,
   );
   assert.equal(unsharpGray.length, 160 * 90);
+
+  // 10. Large high-entropy 4K JPEG (>5MB) decoded via pipe:0 to gray rawvideo
+  const noisyRgb4k = randomBytes(3840 * 2160 * 3);
+  const noisyJpg4k = run(
+    [
+      '-v',
+      'error',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgb24',
+      '-s',
+      '3840x2160',
+      '-i',
+      'pipe:0',
+      '-frames:v',
+      '1',
+      '-q:v',
+      '2',
+      '-f',
+      'image2pipe',
+      '-c:v',
+      'mjpeg',
+      'pipe:1',
+    ],
+    noisyRgb4k,
+  );
+  assert.ok(noisyJpg4k.length > 5_000_000, `Expected >5MB 4K JPEG, got ${noisyJpg4k.length}`);
+
+  const explicit4kGray = run(
+    [
+      '-v',
+      'error',
+      '-f',
+      'image2pipe',
+      '-c:v',
+      'mjpeg',
+      '-i',
+      'pipe:0',
+      '-vf',
+      'scale=3840:2160,format=gray',
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      'pipe:1',
+    ],
+    noisyJpg4k,
+  );
+  assert.equal(explicit4kGray.length, 3840 * 2160);
+
+  const demuxersOutput = run(['-hide_banner', '-demuxers']).toString('utf8');
+  const hasJpegPipe = /\bjpeg_pipe\b/u.test(demuxersOutput);
+  if (hasJpegPipe) {
+    const autoProbe4kGray = run(
+      [
+        '-v',
+        'error',
+        '-i',
+        'pipe:0',
+        '-vf',
+        'scale=3840:2160,format=gray',
+        '-frames:v',
+        '1',
+        '-f',
+        'rawvideo',
+        'pipe:1',
+      ],
+      noisyJpg4k,
+    );
+    assert.equal(autoProbe4kGray.length, 3840 * 2160);
+  }
+
+  // 11. macOS VideoToolbox hardware acceleration components and encode smoke test
+  if (process.platform === 'darwin') {
+    const hwaccelsOutput = run(['-hide_banner', '-hwaccels']).toString('utf8');
+    const encodersOutput = run(['-hide_banner', '-encoders']).toString('utf8');
+    const filtersOutput = run(['-hide_banner', '-filters']).toString('utf8');
+    assert.ok(hasJpegPipe, 'macOS FFmpeg build must include jpeg_pipe demuxer');
+    assert.match(hwaccelsOutput, /^\s*videotoolbox\s*$/mu);
+    assert.match(encodersOutput, /\bh264_videotoolbox\b/u);
+    assert.match(encodersOutput, /\bhevc_videotoolbox\b/u);
+    assert.match(filtersOutput, /\bscale_vt\b/u);
+
+    const vtMp4 = join(root, 'vt-h264.mp4');
+    run([
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-y',
+      '-i',
+      h264Mp4,
+      '-c:v',
+      'h264_videotoolbox',
+      '-allow_sw',
+      '1',
+      '-b:v',
+      '600k',
+      '-pix_fmt',
+      'yuv420p',
+      '-an',
+      '-movflags',
+      '+faststart',
+      vtMp4,
+    ]);
+    assert.ok(statSync(vtMp4).size > 500);
+  }
 
   console.log('ALL_MINIMAL_FFMPEG_CHECKS_PASSED');
 } finally {

@@ -171,12 +171,11 @@ export async function hasConstantFrameRate(path:string,rate:number) {
   return frames.length>1&&frames.every((frame,index)=>index===0||Math.abs(frame.offsetSeconds-frames[index-1].offsetSeconds-1/rate)<0.00001);
 }
 
-async function decodeExactFrame(
+export async function resolveExactFramePoint(
   path: string,
   requestedSeconds: number,
-  ffmpeg = 'ffmpeg',
   signal?: AbortSignal,
-) {
+): Promise<FramePoint> {
   if (!Number.isFinite(requestedSeconds) || requestedSeconds < 0)
     throw new Error('帧请求时间无效。');
   const frames = await timeline(path, signal);
@@ -185,6 +184,47 @@ async function decodeExactFrame(
     (item) => item.offsetSeconds + 0.000001 >= requestedSeconds,
   );
   if (!frame) throw new Error('请求时间之后没有可读取的帧，请选择更早时刻。');
+  return frame;
+}
+
+export async function exactCfrReferencePoints(
+  path: string,
+  rate: number,
+  startOffsetSeconds: number,
+  outputFrameIndices: readonly number[],
+  signal?: AbortSignal,
+): Promise<Map<number, FramePoint> | null> {
+  if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(startOffsetSeconds) || startOffsetSeconds < 0) {
+    return null;
+  }
+  const frames = await timeline(path, signal);
+  signal?.throwIfAborted();
+  if (
+    frames.length <= 1 ||
+    Math.abs(frames[0].offsetSeconds) >= 0.00001 ||
+    !frames.every((frame, index) => index === 0 || Math.abs(frame.offsetSeconds - frames[index - 1].offsetSeconds - 1 / rate) < 0.00001) ||
+    Math.abs(startOffsetSeconds * rate - Math.round(startOffsetSeconds * rate)) >= 0.001
+  ) {
+    return null;
+  }
+  const baseIndex = Math.round(startOffsetSeconds * rate);
+  const result = new Map<number, FramePoint>();
+  for (const idx of outputFrameIndices) {
+    if (!Number.isInteger(idx) || idx < 0 || baseIndex + idx >= frames.length) {
+      return null;
+    }
+    result.set(idx, frames[baseIndex + idx]);
+  }
+  return result;
+}
+
+async function decodeExactFrame(
+  path: string,
+  requestedSeconds: number,
+  ffmpeg = 'ffmpeg',
+  signal?: AbortSignal,
+) {
+  const frame = await resolveExactFramePoint(path, requestedSeconds, signal);
   const jpeg = await new Promise<Buffer>((resolve, reject) =>
     execFile(
       ffmpeg,
@@ -192,7 +232,7 @@ async function decodeExactFrame(
         '-v',
         'error',
         '-ss',
-        String(Math.max(0,frame.offsetSeconds-0.000001)),
+        String(Math.max(0, frame.offsetSeconds - 0.000001)),
         '-i',
         path,
         '-map',
@@ -203,6 +243,8 @@ async function decodeExactFrame(
         '2',
         '-f',
         'image2pipe',
+        '-c:v',
+        'mjpeg',
         'pipe:1',
       ],
       { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, timeout: 120_000, signal, windowsHide: true },
