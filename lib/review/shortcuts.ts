@@ -3,6 +3,7 @@ export type ReviewShortcut =
   | 'previous-frame'
   | 'next-frame'
   | 'capture'
+  | 'region'
   | 'start'
   | 'end';
 
@@ -36,6 +37,7 @@ export function reviewShortcut(input: {
     ArrowLeft: 'previous-frame',
     ArrowRight: 'next-frame',
     s: 'capture',
+    r: 'region',
     i: 'start',
     o: 'end',
   };

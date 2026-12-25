@@ -1478,6 +1478,25 @@ function DashboardContent() {
       changeEvidenceFrames(frames, 'replace', role);
     }
   };
+  const openPlateRegionDialog = async () => {
+    if (!playerVideo || !videoRef.current || !selectedEvent?.match || !reviewContext.current) return;
+    if (!captureReady || isAnalyzing || switchingReview || staleReview) return;
+    const current = await captureCurrentFrame();
+    if (!current || !reviewContext.current) return;
+    plateReadController.current?.abort();
+    setPlateReading(false);
+    setPlateReadMessage('');
+    setPlateRegion({
+      caseId: selectedEvent.id,
+      generation: reviewContext.current.generation,
+      photoId: selectedEvent.photo.id,
+      videoId: selectedEvent.match.video.id,
+      regionVideoId: playerVideo.id,
+      sourceFingerprint: playerVideo.fingerprint,
+      offsetSeconds: current.offset,
+      eventTime: reviewedEventTimeRef.current,
+    });
+  };
 
   React.useEffect(() => {
     void fetch('/api/local/settings')
@@ -3271,7 +3290,10 @@ function DashboardContent() {
       </header> : null}
       {plateRegion && plateRegion.caseId === selectedEvent?.id && (
         <PlateRegionDialog key={`${plateRegion.caseId}:${plateRegion.generation}:${plateRegion.regionVideoId}:${plateRegion.offsetSeconds}`}
-          source={plateRegion} onClose={() => setPlateRegion(null)} onResult={result => {
+          source={plateRegion}
+          currentPlate={caseFields.plate}
+          onClose={() => setPlateRegion(null)}
+          onResult={result => {
             if (reviewContext.current?.eventId !== plateRegion.caseId || reviewContext.current.generation !== plateRegion.generation) return;
             setAnalysis(current => appendRegionCandidates(current, result, relatedVideos, reviewedEventTimeRef.current));
             // A broad manual rectangle can contain several cars. Only focus a single
@@ -3280,6 +3302,15 @@ function DashboardContent() {
             const target = first && result.candidates.every(candidate => atPlateTarget(candidate, first)) ? first : null;
             plateTargetRef.current = target;
             setPlateTarget(target);
+          }}
+          onApplyPlate={(plateText, candidate) => {
+            if (reviewContext.current?.eventId !== plateRegion.caseId || reviewContext.current.generation !== plateRegion.generation) return;
+            setCaseField('plate', plateText, true);
+            if (candidate) {
+              plateTargetRef.current = candidate;
+              setPlateTarget(candidate);
+            }
+            setPlateRegion(null);
           }} />
       )}
       <div hidden={Boolean(selectedMatch)} className={mygo ? "mygo-desktop-body" : "h-full"}>
@@ -4102,6 +4133,7 @@ function DashboardContent() {
                     shortcutsEnabled={workspaceTab === 'review' && !plateRegion}
                     captureReady={captureReady && !switchingReview && !staleReview && !isAnalyzing && !isExporting}
                     onCapture={() => captureEvidenceFrame(captureTarget?.caseId===selectedEvent.id ? captureTarget.role : 'during')}
+                    onRegion={() => void openPlateRegionDialog()}
                     captureAction={<FrameCaptureAction role={captureTarget?.caseId===selectedEvent.id?captureTarget.role:'during'} onRoleChange={role=>setCaptureTarget({caseId:selectedEvent.id,role})}
                       ready={captureReady && !switchingReview && !staleReview && !isAnalyzing && !isExporting} onCapture={captureEvidenceFrame} />}
                     muteAudio={muteAudio}
@@ -4252,19 +4284,9 @@ function DashboardContent() {
                         disabled={isAnalyzing || switchingReview || staleReview} onChange={e=>setCaseField('plate',e.target.value)} />
                     </label>
                     {offlineStates.includes(caseState) ? <p className="text-xs text-muted-foreground">线下材料可留空</p> : null}
-                    <Button size="sm" variant="outline" disabled={!playerVideo || !captureReady || isAnalyzing || switchingReview || staleReview}
-                      onClick={async () => {
-                        if (!playerVideo || !videoRef.current || !selectedEvent?.match || !reviewContext.current) return;
-                        const current = await captureCurrentFrame();
-                        if (!current || !reviewContext.current) return;
-                        plateReadController.current?.abort();
-                        setPlateReading(false);
-                        setPlateReadMessage('');
-                        setPlateRegion({ caseId: selectedEvent.id, generation: reviewContext.current.generation,
-                          photoId: selectedEvent.photo.id, videoId: selectedEvent.match.video.id, regionVideoId: playerVideo.id,
-                          sourceFingerprint: playerVideo.fingerprint, offsetSeconds: current.offset,
-                          eventTime: reviewedEventTimeRef.current });
-                      }}><ScanLine />框选当前画面补识别</Button>
+                    <Button size="sm" variant="outline" title="框选当前画面补识别 (R)" aria-keyshortcuts="R"
+                      disabled={!playerVideo || !captureReady || isAnalyzing || switchingReview || staleReview}
+                      onClick={() => void openPlateRegionDialog()}><ScanLine />框选当前画面补识别</Button>
                     {isAnalyzing ? <div className="flex items-center gap-2"><TaskFeedback label={analysisActivity.label} startedAt={analysisActivity.startedAt}
                       detail={analysisActivity.total ? `${analysisActivity.completed ?? 0} / ${analysisActivity.total} 张` : undefined} /><Button size="sm" variant="ghost" onClick={invalidateActiveAnalysis}>取消</Button></div> : null}
                     <PlateCandidates key={selectedEvent.id} candidates={currentPlateCandidates} videos={relatedVideos} photoUrl={selectedEvent.photo.streamUrl}

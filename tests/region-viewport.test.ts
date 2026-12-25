@@ -2,11 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   clampRegionPan,
+  moveNormalizedBox,
   normalizedBoxFromPoints,
+  normalizedBoxToViewportRect,
+  panRegionByWheel,
   REGION_MAX_ZOOM,
+  resizeNormalizedBox,
   viewportPointToNormalizedFrame,
   zoomRegionAt,
+  zoomToNormalizedBox,
 } from '../lib/recognition/region-viewport.ts';
+import { reviewShortcut } from '../lib/review/shortcuts.ts';
 
 void test('region coordinates at 1x zoom map directly to normalized source frame coordinates', () => {
   const size = { width: 800, height: 450 };
@@ -67,4 +73,63 @@ void test('cursor-centered zoom preserves the underlying source pixel and clamps
   );
   assert.ok(Math.abs(afterPoint.x - initialPoint.x) < 1e-6);
   assert.ok(Math.abs(afterPoint.y - initialPoint.y) < 1e-6);
+});
+
+void test('normalizedBoxToViewportRect is exact inverse of viewportPointToNormalizedFrame', () => {
+  const size = { width: 960, height: 540 };
+  const zoom = 3.2;
+  const pan = clampRegionPan({ x: -210, y: 145 }, size, zoom);
+  const box = { x: 0.42, y: 0.31, width: 0.14, height: 0.08 };
+  const rect = normalizedBoxToViewportRect(box, size, zoom, pan);
+  const topLeft = viewportPointToNormalizedFrame({ x: rect.left, y: rect.top }, size, zoom, pan);
+  const bottomRight = viewportPointToNormalizedFrame(
+    { x: rect.left + rect.width, y: rect.top + rect.height },
+    size,
+    zoom,
+    pan,
+  );
+  assert.ok(Math.abs(topLeft.x - box.x) < 1e-6);
+  assert.ok(Math.abs(topLeft.y - box.y) < 1e-6);
+  assert.ok(Math.abs(bottomRight.x - (box.x + box.width)) < 1e-6);
+  assert.ok(Math.abs(bottomRight.y - (box.y + box.height)) < 1e-6);
+});
+
+void test('moveNormalizedBox clamps inside frame and resizeNormalizedBox supports flipping across opposite edge', () => {
+  const box = { x: 0.4, y: 0.4, width: 0.2, height: 0.1 };
+  const moved = moveNormalizedBox(box, { x: 0.8, y: -0.9 });
+  assert.ok(Math.abs(moved.x - 0.8) < 1e-6);
+  assert.equal(moved.y, 0);
+  assert.ok(Math.abs(moved.width - 0.2) < 1e-6);
+  assert.ok(Math.abs(moved.height - 0.1) < 1e-6);
+
+  // Dragging west handle past east edge flips cleanly without negative width.
+  const flipped = resizeNormalizedBox(box, 'w', { x: 0.75, y: 0.45 });
+  assert.ok(Math.abs(flipped.x - 0.6) < 1e-6);
+  assert.ok(Math.abs(flipped.width - 0.15) < 1e-6);
+  assert.ok(Math.abs(flipped.y - 0.4) < 1e-6);
+  assert.ok(Math.abs(flipped.height - 0.1) < 1e-6);
+});
+
+void test('zoomToNormalizedBox centers target region and panRegionByWheel clamps to viewport edges', () => {
+  const size = { width: 800, height: 450 };
+  const box = { x: 0.65, y: 0.55, width: 0.12, height: 0.08 };
+  const focused = zoomToNormalizedBox(box, size, 2);
+  assert.ok(focused.zoom > 2 && focused.zoom <= REGION_MAX_ZOOM);
+  const rect = normalizedBoxToViewportRect(box, size, focused.zoom, focused.pan);
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  assert.ok(Math.abs(centerX - size.width / 2) < 4);
+  assert.ok(Math.abs(centerY - size.height / 2) < 4);
+
+  const clampedPan = panRegionByWheel({ x: 0, y: 0 }, 99999, -99999, 0, size, 2);
+  assert.equal(clampedPan.x, -(size.width * (2 - 1)) / 2);
+  assert.equal(clampedPan.y, (size.height * (2 - 1)) / 2);
+});
+
+void test('reviewShortcut maps unmodified r/R to region capture and blocks inside inputs or overlays', () => {
+  assert.equal(reviewShortcut({ key: 'r' }), 'region');
+  assert.equal(reviewShortcut({ key: 'R' }), 'region');
+  assert.equal(reviewShortcut({ key: 'r', metaKey: true }), null);
+  assert.equal(reviewShortcut({ key: 'r', editing: true }), null);
+  assert.equal(reviewShortcut({ key: 'r', overlay: true }), null);
 });

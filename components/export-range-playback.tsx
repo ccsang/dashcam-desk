@@ -48,6 +48,7 @@ export function ExportRangePlayback({
   shortcutsEnabled = false,
   captureAction,
   onCapture,
+  onRegion,
   captureReady = false,
 }: {
   muteAudio: boolean;
@@ -72,6 +73,7 @@ export function ExportRangePlayback({
   shortcutsEnabled?: boolean;
   captureAction?: React.ReactNode;
   onCapture?: () => void;
+  onRegion?: () => void;
   captureReady?: boolean;
 }) {
   const [resetMessage, setResetMessage] = React.useState('');
@@ -372,12 +374,13 @@ export function ExportRangePlayback({
         isComposing: event.isComposing, defaultPrevented: event.defaultPrevented,
         ...reviewShortcutContext(event.target), overlay,
       });
-      if (!action || (action === 'capture' && (!captureReady || !onCapture))) return;
+      if (!action || (action === 'capture' && (!captureReady || !onCapture)) || (action === 'region' && (!captureReady || !onRegion))) return;
       event.preventDefault();
       if (action === 'play') togglePlay();
       else if (action === 'previous-frame') void stepFrame(-1);
       else if (action === 'next-frame') void stepFrame(1);
       else if (action === 'capture') onCapture?.();
+      else if (action === 'region') onRegion?.();
       else if (!trimDisabled) change(action === 'start' ? 'startSeconds' : 'endSeconds', currentPosition() + (action === 'end' ? 1 / 30 : 0));
     };
     document.addEventListener('keydown', handle);

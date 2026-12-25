@@ -51,6 +51,7 @@ export function ExportRangeEditor({
   shortcutsEnabled = false,
   captureAction,
   onCapture,
+  onRegion,
   captureReady = false,
   maxVideoBytes = UPLOAD_TARGET_BYTES,
   platformName,
@@ -75,6 +76,7 @@ export function ExportRangeEditor({
   shortcutsEnabled?: boolean;
   captureAction?: React.ReactNode;
   onCapture?: () => void;
+  onRegion?: () => void;
   captureReady?: boolean;
   /** Platform video byte budget; pass `null` when the current platform imposes no size limit. */
   maxVideoBytes?: number | null;
@@ -248,6 +250,7 @@ export function ExportRangeEditor({
         shortcutsEnabled={shortcutsEnabled}
         captureAction={captureAction}
         onCapture={onCapture}
+        onRegion={onRegion}
         captureReady={captureReady}
         muteAudio={muteAudio}
         key={sourceKey}

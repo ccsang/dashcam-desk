@@ -137,6 +137,9 @@ void test('manual region OCR decodes a real frame, maps crop coordinates, retain
       ),
     );
     assert.ok(result.candidates.every((p) => Math.abs(p.bbox.x - 0.3) < 0.01));
+    assert.ok(Array.isArray(result.steps) && result.steps.length >= 2);
+    assert.ok(Array.isArray(result.rawObservations) && result.rawObservations.length >= 1);
+    assert.ok(result.cropDimensions.width > 0 && result.cropDimensions.height > 0);
     assert.ok(!JSON.stringify(result).includes(root));
     await assert.rejects(stat(temporaryImage));
     const empty = appendRegionCandidates(
@@ -351,6 +354,17 @@ void test('target read uses one exact frame and explicit rectangle without runni
     const unavailable = await recognizePlateRegion(source, 1.01, box, { target: true, auxiliary: async () => ({ available: false, results: [] }) });
     assert.equal(unavailable.auxiliaryAvailable, false);
     assert.deepEqual(unavailable.candidates, []);
+    // Partial non-plate text must remain visible in rawObservations for manual completion.
+    const partial = await recognizePlateRegion(source, 1.01, { x: 0.2, y: 0.2, width: 0.3, height: 0.2 }, {
+      auxiliary: async () => ({ available: true, results: [] }),
+      recognize: async (paths) => paths.map((p) => ({
+        path: p,
+        observations: [{ text: 'BD12345', confidence: 0.78, box: { x: 0.2, y: 0.4, width: 0.5, height: 0.2 } }],
+      })),
+    });
+    assert.equal(partial.candidates.length, 0);
+    assert.equal(partial.rawObservations[0]?.text, 'BD12345');
+    assert.ok(partial.steps.some((step) => step.id === 'target-refine'));
     const controller = new AbortController(); controller.abort();
     await assert.rejects(recognizePlateRegion(source, 1.01, box, { target: true, signal: controller.signal }), { name: 'AbortError' });
   } finally { await rm(root, { recursive: true, force: true }); }

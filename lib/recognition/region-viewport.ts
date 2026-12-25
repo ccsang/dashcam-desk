@@ -6,6 +6,7 @@ export const REGION_ZOOM_STEP = 0.5;
 
 export type RegionViewportSize = { width: number; height: number };
 export type RegionPan = { x: number; y: number };
+export type RegionResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 function finite(value: number, fallback: number) {
   return Number.isFinite(value) ? value : fallback;
@@ -57,6 +58,26 @@ export function clampRegionPan(
   return { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y };
 }
 
+export function panRegionByWheel(
+  pan: RegionPan,
+  deltaX: number,
+  deltaY: number,
+  deltaMode: number,
+  size: RegionViewportSize,
+  zoom: number,
+): RegionPan {
+  const unit =
+    deltaMode === 1 ? 16 : deltaMode === 2 ? Math.max(1, finite(size.height, 1)) : 1;
+  return clampRegionPan(
+    {
+      x: finite(pan.x, 0) - finite(deltaX, 0) * unit,
+      y: finite(pan.y, 0) - finite(deltaY, 0) * unit,
+    },
+    size,
+    zoom,
+  );
+}
+
 export function zoomRegionAt(
   previousZoom: number,
   nextZoom: number,
@@ -99,6 +120,27 @@ export function viewportPointToNormalizedFrame(
   return { x: clamp01(x), y: clamp01(y) };
 }
 
+/**
+ * Inverse of `viewportPointToNormalizedFrame`: map a normalized [0, 1] box to
+ * crisp screen-space pixel coordinates so selection borders stay constant width at any zoom.
+ */
+export function normalizedBoxToViewportRect(
+  box: NormalizedBox,
+  size: RegionViewportSize,
+  zoom: number,
+  pan: RegionPan,
+): { left: number; top: number; width: number; height: number } {
+  const width = Math.max(0, finite(size.width, 0));
+  const height = Math.max(0, finite(size.height, 0));
+  const scale = clampRegionZoom(zoom);
+  const clampedPan = clampRegionPan(pan, { width, height }, scale);
+  const left = width / 2 + clampedPan.x + (clamp01(box.x) - 0.5) * width * scale;
+  const top = height / 2 + clampedPan.y + (clamp01(box.y) - 0.5) * height * scale;
+  const rectWidth = Math.max(0, finite(box.width, 0)) * width * scale;
+  const rectHeight = Math.max(0, finite(box.height, 0)) * height * scale;
+  return { left, top, width: rectWidth, height: rectHeight };
+}
+
 export function normalizedBoxFromPoints(
   a: { x: number; y: number },
   b: { x: number; y: number },
@@ -113,4 +155,57 @@ export function normalizedBoxFromPoints(
     width: x2 - x1,
     height: y2 - y1,
   };
+}
+
+export function moveNormalizedBox(
+  box: NormalizedBox,
+  delta: { x: number; y: number },
+): NormalizedBox {
+  const width = Math.min(1, Math.max(0, finite(box.width, 0)));
+  const height = Math.min(1, Math.max(0, finite(box.height, 0)));
+  const x = Math.min(1 - width, Math.max(0, finite(box.x, 0) + finite(delta.x, 0)));
+  const y = Math.min(1 - height, Math.max(0, finite(box.y, 0) + finite(delta.y, 0)));
+  return { x, y, width, height };
+}
+
+export function resizeNormalizedBox(
+  box: NormalizedBox,
+  handle: RegionResizeHandle,
+  targetPoint: { x: number; y: number },
+): NormalizedBox {
+  let left = clamp01(box.x);
+  let right = clamp01(box.x + box.width);
+  let top = clamp01(box.y);
+  let bottom = clamp01(box.y + box.height);
+  const px = clamp01(targetPoint.x);
+  const py = clamp01(targetPoint.y);
+
+  if (handle.includes('w')) left = px;
+  if (handle.includes('e')) right = px;
+  if (handle.includes('n')) top = py;
+  if (handle.includes('s')) bottom = py;
+
+  return normalizedBoxFromPoints({ x: left, y: top }, { x: right, y: bottom });
+}
+
+export function zoomToNormalizedBox(
+  box: NormalizedBox,
+  size: RegionViewportSize,
+  paddingRatio = 1.8,
+): { zoom: number; pan: RegionPan } {
+  const safeW = Math.max(0.01, finite(box.width, 0.01));
+  const safeH = Math.max(0.01, finite(box.height, 0.01));
+  const padding = Math.max(1, finite(paddingRatio, 1.8));
+  const zoom = clampRegionZoom(Math.min(1 / (safeW * padding), 1 / (safeH * padding)));
+  const centerX = clamp01(box.x + box.width / 2);
+  const centerY = clamp01(box.y + box.height / 2);
+  const pan = clampRegionPan(
+    {
+      x: (0.5 - centerX) * Math.max(0, finite(size.width, 0)) * zoom,
+      y: (0.5 - centerY) * Math.max(0, finite(size.height, 0)) * zoom,
+    },
+    size,
+    zoom,
+  );
+  return { zoom, pan };
 }

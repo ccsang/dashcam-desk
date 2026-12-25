@@ -13,6 +13,8 @@ import { auxiliaryPlatePlugin } from '../plugins/builtin/plate-aux-onnx/index.ts
 import {
   isVideoToolboxSuperResHostSupported,
   parseMajorVersion,
+  resolveVideoToolboxHelperBinary,
+  upscaleFrameRegionWithHelper,
   videoToolboxSuperResPlugin,
   videoToolboxSuperResRecognizer,
 } from '../plugins/builtin/plate-videotoolbox-sr/index.ts';
@@ -206,6 +208,48 @@ void test('target-refine sends full frame only to acceptsTargetBoxes plugins and
     assert.ok(Math.abs(vtCand.bbox.x - box.x) < 0.02, `Expected vt bbox.x near ${box.x}, got ${vtCand.bbox.x}`);
     assert.ok(Math.abs(vtCand.bbox.y - box.y) < 0.02, `Expected vt bbox.y near ${box.y}, got ${vtCand.bbox.y}`);
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+void test('upscaleFrameRegionWithHelper renders 4x super-resolved crop and resolves binary across cwd', async (t) => {
+  if (!isVideoToolboxSuperResHostSupported()) {
+    t.skip('Host is not macOS 26+ Apple Silicon');
+    return;
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'vt-sr-upscale-'));
+  const inputPath = join(dir, 'frame.png');
+  const outputPath = join(dir, 'crop-4x.jpg');
+  const prevCwd = process.cwd();
+  try {
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:d=1',
+      '-frames:v', '1', inputPath,
+    ]);
+    // Verify source lookup still succeeds when cwd is unrelated to repo root.
+    process.chdir(dir);
+    const bin = await resolveVideoToolboxHelperBinary();
+    assert.ok(bin.includes('vt-sr-ocr'));
+
+    const meta = await upscaleFrameRegionWithHelper(inputPath, outputPath, {
+      crop: { x: 0.25, y: 0.25, width: 0.25, height: 0.25 },
+      enhanceDark: true,
+    });
+    assert.ok(meta && meta.ok);
+    assert.equal(meta.backend, 'videotoolbox-ll-sr');
+    assert.equal(meta.scale, 4);
+    assert.equal(meta.inputWidth, 160);
+    assert.equal(meta.inputHeight, 90);
+    assert.equal(meta.outputWidth, 640);
+    assert.equal(meta.outputHeight, 360);
+    const jpegBytes = await readFile(outputPath);
+    assert.equal(jpegBytes[0], 0xff);
+    assert.equal(jpegBytes[1], 0xd8);
+    const dims = parseImageDimensionsFromHeader(jpegBytes);
+    assert.deepEqual(dims, { width: 640, height: 360 });
+  } finally {
+    process.chdir(prevCwd);
     await rm(dir, { recursive: true, force: true });
   }
 });

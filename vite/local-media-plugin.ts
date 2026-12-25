@@ -60,9 +60,11 @@ import {saveManualVideoClock} from '../lib/media/manual-video-clock';
 import { readWatermarkGpsFromImage, readWatermarkGpsFromVideoFrame } from '../lib/media/watermark-gps.ts';
 import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { access, lstat, mkdir, open, realpath } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { resolve, isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve, isAbsolute } from 'node:path';
+import { promisify } from 'node:util';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { pipeline } from 'node:stream/promises';
@@ -74,9 +76,11 @@ import {streamUpload,uploadReviewStatus,confirmUploadReview} from '../lib/export
 import { exportCase, neutralPlatformMaterial, type CaseExportInput } from '../lib/export/case-exporter';
 import { reverseGeocode, analyzeEvent, recognizePlateRange, type EventAnalysisInput } from '../lib/recognition/event-analyzer';
 import { playbackPreviewFrame, previewFrame, verifyVideo } from '../lib/export/frame-preview';
+import { parseImageDimensionsFromHeader } from '../lib/recognition/hyperlpr-onnx.ts';
 import { videoFrameOffsets } from '../lib/export/exact-frame';
 import {contextChain} from '../lib/recognition/context-chain';
 import { recognizePlateRegion, regionBox, regionFrameOffset } from '../lib/recognition/plate-region.ts';
+import { upscaleFrameRegionWithHelper } from '../plugins/builtin/plate-videotoolbox-sr/index.ts';
 import { evidenceGpsTime, resolveReviewedGps } from '../lib/review/gps';
 import { sampleEvidenceGps } from '../lib/media/event-gps';
 import { searchEventLocation } from '../lib/recognition/location-search';
@@ -93,6 +97,8 @@ import type { HistoryListQuery, HistoryStorageRow } from '../lib/history/types';
 import { buildScanApiResponse, type ScanApiResponse, type ScanEvent } from './scan-events';
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
+const execFileAsync = promisify(execFile);
+const upscalePreviewCache = new Map<string, { jpeg: Buffer; backend: string; scale: string; size: string }>();
 // Full cloud traces are persisted with reviews; keep ordinary endpoints small.
 const MAX_REVIEW_BODY_BYTES = 2 * 1024 * 1024;
 const TOOL_CHECK_TIMEOUT_MS = 2_500;
@@ -2463,6 +2469,9 @@ export function installRoutes(
 
     const frameMatch = /^\/api\/local\/frame\/([a-zA-Z0-9_-]{16,128})$/u.exec(url.pathname);
     if (frameMatch && method === 'GET') {
+      const controller = new AbortController();
+      const disconnect = () => controller.abort();
+      response.once('close', disconnect);
       void (async () => {
         const file = index.getMediaById(frameMatch[1]);
         if (!file || file.kind !== 'video') throw new HttpError(404, 'video_missing', '找不到源视频。');
@@ -2473,22 +2482,117 @@ export function installRoutes(
         const offset = snapPrevious
           ? await regionFrameOffset({ path: file.path, ...(await verifyVideo(file)) }, Number(rawOffset))
           : Number(rawOffset);
+        const cropParam = url.searchParams.get('crop');
+        const wantSr = url.searchParams.get('sr') === '1';
+        if (cropParam && wantSr) {
+          const parts = cropParam.split(',').map(Number);
+          let box;
+          try {
+            if (parts.length !== 4) throw new Error('invalid_crop');
+            box = regionBox({ x: parts[0], y: parts[1], width: parts[2], height: parts[3] }, true);
+          } catch {
+            throw new HttpError(400, 'invalid_crop', '选区参数无效。');
+          }
+          const enhanceDark = url.searchParams.get('dark') === '1';
+          const quality = url.searchParams.get('quality') === 'hq' ? 'hq' : 'fast';
+          const cacheKey = `${file.id}:${index.fingerprint(file)}:${offset.toFixed(6)}:${box.x.toFixed(5)},${box.y.toFixed(5)},${box.width.toFixed(5)},${box.height.toFixed(5)}:${enhanceDark ? 1 : 0}:${quality}`;
+          let cached = upscalePreviewCache.get(cacheKey);
+          if (!cached) {
+            const sourceJpeg = await previewFrame(file, offset);
+            const tempDir = await mkdtemp(join(tmpdir(), 'accidant-sr-preview-'));
+            try {
+              const inputPath = join(tempDir, 'frame.jpg');
+              const outputPath = join(tempDir, 'upscaled.jpg');
+              await writeFile(inputPath, sourceJpeg);
+              const srMeta = await upscaleFrameRegionWithHelper(inputPath, outputPath, {
+                crop: box,
+                enhanceDark,
+                quality,
+                signal: controller.signal,
+              });
+              if (srMeta) {
+                const bytes = await readFile(outputPath);
+                cached = {
+                  jpeg: bytes,
+                  backend: srMeta.backend,
+                  scale: String(srMeta.scale),
+                  size: `${srMeta.inputWidth}x${srMeta.inputHeight}->${srMeta.outputWidth}x${srMeta.outputHeight}`,
+                };
+              } else {
+                let dims = parseImageDimensionsFromHeader(sourceJpeg);
+                if (!dims) {
+                  const probed = JSON.parse(
+                    (
+                      await execFileAsync(
+                        'ffprobe',
+                        ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'json', inputPath],
+                        { signal: controller.signal, timeout: 10_000, windowsHide: true },
+                      )
+                    ).stdout,
+                  ) as { streams?: Array<{ width: number; height: number }> };
+                  dims = probed.streams?.[0] ?? null;
+                }
+                if (!dims || dims.width < 2 || dims.height < 2) {
+                  throw new HttpError(422, 'invalid_frame', '无法读取画面尺寸。');
+                }
+                const probeW = dims.width;
+                const probeH = dims.height;
+                const cx = Math.min(probeW - 2, Math.floor(box.x * probeW));
+                const cy = Math.min(probeH - 2, Math.floor(box.y * probeH));
+                const cw = Math.min(probeW - cx, Math.max(2, Math.floor(box.width * probeW)));
+                const ch = Math.min(probeH - cy, Math.max(2, Math.floor(box.height * probeH)));
+                const scaleFactor = cw <= 480 && ch <= 360 ? 2 : cw <= 960 ? 1.5 : 1;
+                const outW = Math.max(2, Math.round((cw * scaleFactor) / 2) * 2);
+                const outH = Math.max(2, Math.round((ch * scaleFactor) / 2) * 2);
+                const vfParts = [`crop=${cw}:${ch}:${cx}:${cy}`];
+                if (scaleFactor > 1) vfParts.push(`scale=${outW}:${outH}:flags=lanczos`);
+                if (enhanceDark) vfParts.push('eq=brightness=0.06:contrast=1.22:gamma=1.35');
+                vfParts.push('unsharp=5:5:0.6');
+                await execFileAsync(
+                  'ffmpeg',
+                  ['-v', 'error', '-y', '-i', inputPath, '-vf', vfParts.join(','), '-q:v', '2', '-frames:v', '1', outputPath],
+                  { signal: controller.signal, timeout: 15_000, windowsHide: true },
+                );
+                const bytes = await readFile(outputPath);
+                cached = {
+                  jpeg: bytes,
+                  backend: 'ffmpeg-lanczos',
+                  scale: String(scaleFactor),
+                  size: `${cw}x${ch}->${outW}x${outH}`,
+                };
+              }
+              if (upscalePreviewCache.size >= 24) {
+                const oldestKey = upscalePreviewCache.keys().next().value;
+                if (oldestKey) upscalePreviewCache.delete(oldestKey);
+              }
+              upscalePreviewCache.set(cacheKey, cached);
+            } finally {
+              await rm(tempDir, { recursive: true, force: true });
+            }
+          }
+          response.writeHead(200, {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': cached.jpeg.length,
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Accidant-Upscale-Backend': cached.backend,
+            'X-Accidant-Upscale-Scale': cached.scale,
+            'X-Accidant-Upscale-Size': cached.size,
+          });
+          response.end(cached.jpeg);
+          return;
+        }
         let jpeg: Buffer;
         if (!snapPrevious && url.searchParams.get('preview') === 'playback') {
-          const controller = new AbortController();
-          const disconnect = () => controller.abort();
-          response.once('close', disconnect);
-          try {
-            jpeg = await playbackPreviewFrame(file, offset, controller.signal);
-          } finally {
-            response.removeListener('close', disconnect);
-          }
+          jpeg = await playbackPreviewFrame(file, offset, controller.signal);
         } else {
           jpeg = await previewFrame(file, offset);
         }
         response.writeHead(200, {'Content-Type':'image/jpeg','Content-Length':jpeg.length,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
         response.end(jpeg);
-      })().catch(error => { if (!response.destroyed) errorResponse(response,error); });
+      })().catch(error => {
+        if (!response.destroyed && !controller.signal.aborted) errorResponse(response, error);
+      }).finally(() => response.removeListener('close', disconnect));
       return;
     }
 

@@ -22,6 +22,22 @@
 @property (nonatomic, readonly) NSDictionary<NSString *, id> *destinationPixelBufferAttributes;
 @end
 
+@protocol VTHQSRConfigProto <NSObject>
++ (BOOL)isSupported;
++ (NSInteger)defaultRevision;
++ (NSArray<NSNumber *> *)supportedScaleFactors;
+- (nullable instancetype)initWithFrameWidth:(NSInteger)frameWidth
+                                frameHeight:(NSInteger)frameHeight
+                                scaleFactor:(NSInteger)scaleFactor
+                                  inputType:(NSInteger)inputType
+                         usePrecomputedFlow:(BOOL)usePrecomputedFlow
+                      qualityPrioritization:(NSInteger)qualityPrioritization
+                                   revision:(NSInteger)revision;
+- (NSInteger)configurationModelStatus;
+@property (nonatomic, readonly) NSDictionary<NSString *, id> *sourcePixelBufferAttributes;
+@property (nonatomic, readonly) NSDictionary<NSString *, id> *destinationPixelBufferAttributes;
+@end
+
 @protocol VTFPFrameProto <NSObject>
 - (nullable instancetype)initWithBuffer:(CVPixelBufferRef)buffer
                   presentationTimeStamp:(CMTime)presentationTimeStamp;
@@ -29,6 +45,15 @@
 
 @protocol VTLLSRParamsProto <NSObject>
 - (nullable instancetype)initWithSourceFrame:(id)sourceFrame
+                            destinationFrame:(id)destinationFrame;
+@end
+
+@protocol VTHQSRParamsProto <NSObject>
+- (nullable instancetype)initWithSourceFrame:(id)sourceFrame
+                               previousFrame:(nullable id)previousFrame
+                         previousOutputFrame:(nullable id)previousOutputFrame
+                                 opticalFlow:(nullable id)opticalFlow
+                              submissionMode:(NSInteger)submissionMode
                             destinationFrame:(id)destinationFrame;
 @end
 
@@ -48,6 +73,21 @@ static BOOL hasLowLatencySR(Class *outConfigCls, Class *outParamsCls, Class *out
   if (![configCls respondsToSelector:@selector(isSupported)]) return NO;
   BOOL supported = [(id<VTLLSRConfigProto>)configCls isSupported];
   if (!supported) return NO;
+  if (outConfigCls) *outConfigCls = configCls;
+  if (outParamsCls) *outParamsCls = paramsCls;
+  if (outFrameCls) *outFrameCls = frameCls;
+  if (outProcCls) *outProcCls = procCls;
+  return YES;
+}
+
+static BOOL hasHighQualitySR(Class *outConfigCls, Class *outParamsCls, Class *outFrameCls, Class *outProcCls) {
+  Class configCls = NSClassFromString(@"VTSuperResolutionScalerConfiguration");
+  Class paramsCls = NSClassFromString(@"VTSuperResolutionScalerParameters");
+  Class frameCls = NSClassFromString(@"VTFrameProcessorFrame");
+  Class procCls = NSClassFromString(@"VTFrameProcessor");
+  if (!configCls || !paramsCls || !frameCls || !procCls) return NO;
+  if (![configCls respondsToSelector:@selector(isSupported)]) return NO;
+  if (![(id<VTHQSRConfigProto>)configCls isSupported]) return NO;
   if (outConfigCls) *outConfigCls = configCls;
   if (outParamsCls) *outParamsCls = paramsCls;
   if (outFrameCls) *outFrameCls = frameCls;
@@ -104,19 +144,150 @@ static float pickScaleFactor(Class configCls, NSInteger w, NSInteger h, NSString
   NSArray<NSNumber *> *supported = [(id<VTLLSRConfigProto>)configCls supportedScaleFactorsForFrameWidth:w frameHeight:h];
   if (!supported || supported.count == 0) return 0.0f;
 
+  BOOL has4 = NO;
   BOOL has2 = NO;
   BOOL has15 = NO;
   for (NSNumber *n in supported) {
     float v = [n floatValue];
+    if (fabsf(v - 4.0f) < 0.05f) has4 = YES;
     if (fabsf(v - 2.0f) < 0.05f) has2 = YES;
     if (fabsf(v - 1.5f) < 0.05f) has15 = YES;
   }
 
-  if ([preferredScale isEqualToString:@"2"]) return has2 ? 2.0f : (has15 ? 1.5f : [[supported firstObject] floatValue]);
-  if ([preferredScale isEqualToString:@"1.5"]) return has15 ? 1.5f : (has2 ? 2.0f : [[supported firstObject] floatValue]);
+  if ([preferredScale isEqualToString:@"4"]) {
+    return has4 ? 4.0f : (has2 ? 2.0f : (has15 ? 1.5f : [[supported firstObject] floatValue]));
+  }
+  if ([preferredScale isEqualToString:@"2"]) {
+    return has2 ? 2.0f : (has4 ? 4.0f : (has15 ? 1.5f : [[supported firstObject] floatValue]));
+  }
+  if ([preferredScale isEqualToString:@"1.5"]) {
+    return has15 ? 1.5f : (has2 ? 2.0f : [[supported firstObject] floatValue]);
+  }
+  // auto mode: prefer native 4x on compact regions (<= 480x360) for maximum plate readability.
+  if (w <= 480 && h <= 360 && has4) return 4.0f;
   if (has2) return 2.0f;
   if (has15) return 1.5f;
+  if (has4) return 4.0f;
   return [[supported firstObject] floatValue];
+}
+
+static CIImage *padTileByClamping(CGImageRef tile, NSInteger inW, NSInteger inH) {
+  NSInteger origW = (NSInteger)CGImageGetWidth(tile);
+  NSInteger origH = (NSInteger)CGImageGetHeight(tile);
+  CIImage *tileCI = [CIImage imageWithCGImage:tile];
+  if (origW >= inW && origH >= inH) {
+    return [tileCI imageByCroppingToRect:CGRectMake(0, 0, inW, inH)];
+  }
+  // Clamp border pixels instead of black padding to eliminate SR boundary ringing artifacts.
+  return [[tileCI imageByClampingToExtent] imageByCroppingToRect:CGRectMake(0, 0, inW, inH)];
+}
+
+static CIImage *applyEnhancementFilters(CIImage *source, BOOL enhanceDark, float sharpness) {
+  CIImage *current = source;
+  CGRect extent = source.extent;
+  if (enhanceDark) {
+    CIFilter *shadowFilter = [CIFilter filterWithName:@"CIHighlightShadowAdjust"];
+    if (shadowFilter) {
+      [shadowFilter setValue:current forKey:kCIInputImageKey];
+      [shadowFilter setValue:@0.65 forKey:@"inputShadowAmount"];
+      [shadowFilter setValue:@0.85 forKey:@"inputHighlightAmount"];
+      if (shadowFilter.outputImage) current = shadowFilter.outputImage;
+    }
+    CIFilter *contrastFilter = [CIFilter filterWithName:@"CIColorControls"];
+    if (contrastFilter) {
+      [contrastFilter setValue:current forKey:kCIInputImageKey];
+      [contrastFilter setValue:@1.18 forKey:kCIInputContrastKey];
+      [contrastFilter setValue:@1.05 forKey:kCIInputSaturationKey];
+      if (contrastFilter.outputImage) current = contrastFilter.outputImage;
+    }
+  }
+  if (sharpness > 0.01f) {
+    CIFilter *sharpenFilter = [CIFilter filterWithName:@"CISharpenLuminance"];
+    if (sharpenFilter) {
+      [sharpenFilter setValue:current forKey:kCIInputImageKey];
+      [sharpenFilter setValue:@(sharpness) forKey:kCIInputSharpnessKey];
+      if (sharpenFilter.outputImage) current = sharpenFilter.outputImage;
+    }
+  }
+  return [current imageByCroppingToRect:extent];
+}
+
+static double obsIoU(NSDictionary *a, NSDictionary *b) {
+  NSDictionary *ba = a[@"box"];
+  NSDictionary *bb = b[@"box"];
+  if (!ba || !bb) return 0.0;
+  double ax1 = [ba[@"x"] doubleValue];
+  double ay1 = [ba[@"y"] doubleValue];
+  double ax2 = ax1 + [ba[@"width"] doubleValue];
+  double ay2 = ay1 + [ba[@"height"] doubleValue];
+  double bx1 = [bb[@"x"] doubleValue];
+  double by1 = [bb[@"y"] doubleValue];
+  double bx2 = bx1 + [bb[@"width"] doubleValue];
+  double by2 = by1 + [bb[@"height"] doubleValue];
+  double iw = fmax(0.0, fmin(ax2, bx2) - fmax(ax1, bx1));
+  double ih = fmax(0.0, fmin(ay2, by2) - fmax(ay1, by1));
+  double inter = iw * ih;
+  double areaA = fmax(0.0, ax2 - ax1) * fmax(0.0, ay2 - ay1);
+  double areaB = fmax(0.0, bx2 - bx1) * fmax(0.0, by2 - by1);
+  double denom = areaA + areaB - inter;
+  return denom > 1e-9 ? inter / denom : 0.0;
+}
+
+static NSString *normalizeTextKey(NSString *value) {
+  if (!value) return @"";
+  NSString *upper = [value uppercaseString];
+  NSCharacterSet *strip = [NSCharacterSet characterSetWithCharactersInString:@" ·•.。:_-"];
+  return [[upper componentsSeparatedByCharactersInSet:strip] componentsJoinedByString:@""];
+}
+
+static void mergeObservations(NSMutableArray<NSDictionary *> *target, NSArray<NSDictionary *> *incoming) {
+  for (NSDictionary *obs in incoming) {
+    NSString *key = normalizeTextKey(obs[@"text"]);
+    double conf = [obs[@"confidence"] doubleValue];
+    NSInteger replaceIdx = NSNotFound;
+    BOOL duplicate = NO;
+    for (NSUInteger i = 0; i < target.count; i++) {
+      NSDictionary *existing = target[i];
+      if (![normalizeTextKey(existing[@"text"]) isEqualToString:key]) continue;
+      if (obsIoU(existing, obs) > 0.6) {
+        duplicate = YES;
+        if (conf > [existing[@"confidence"] doubleValue]) {
+          replaceIdx = (NSInteger)i;
+        }
+        break;
+      }
+    }
+    if (!duplicate) {
+      [target addObject:obs];
+    } else if (replaceIdx != NSNotFound) {
+      target[(NSUInteger)replaceIdx] = obs;
+    }
+  }
+}
+
+static BOOL hasStrongPlateLikeText(NSArray<NSDictionary *> *observations) {
+  for (NSDictionary *obs in observations) {
+    NSString *key = normalizeTextKey(obs[@"text"]);
+    double conf = [obs[@"confidence"] doubleValue];
+    if (key.length >= 6 && conf >= 0.85) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+static BOOL hasCandidateAlnumText(NSArray<NSDictionary *> *observations) {
+  NSCharacterSet *alnum = [NSCharacterSet alphanumericCharacterSet];
+  for (NSDictionary *obs in observations) {
+    NSString *key = normalizeTextKey(obs[@"text"]);
+    if (key.length < 5) continue;
+    NSUInteger hits = 0;
+    for (NSUInteger i = 0; i < key.length; i++) {
+      if ([alnum characterIsMember:[key characterAtIndex:i]]) hits++;
+    }
+    if (hits >= 4) return YES;
+  }
+  return NO;
 }
 
 static NSArray<NSDictionary *> *recognizeVisionOnPixelBuffer(
@@ -163,7 +334,7 @@ static NSArray<NSDictionary *> *recognizeVisionOnPixelBuffer(
   request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
   request.usesLanguageCorrection = NO;
   request.recognitionLanguages = @[@"zh-Hans", @"en-US"];
-  request.minimumTextHeight = 0.008f;
+  request.minimumTextHeight = 0.006f;
 
   VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:pixelBuffer
                                                                             orientation:kCGImagePropertyOrientationUp
@@ -176,7 +347,26 @@ static NSArray<NSDictionary *> *recognizeVisionOnPixelBuffer(
   return output;
 }
 
-static NSArray<NSDictionary *> *processTileWithSR(
+static CVPixelBufferRef renderEnhancedPixelBuffer(
+    CVPixelBufferRef srcPB,
+    CIContext *ciContext,
+    BOOL enhanceDark,
+    float sharpness) {
+  size_t w = CVPixelBufferGetWidth(srcPB);
+  size_t h = CVPixelBufferGetHeight(srcPB);
+  CVPixelBufferRef outPB = createResolvedPixelBuffer((NSInteger)w, (NSInteger)h, @{
+    (NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+  });
+  if (!outPB) return NULL;
+  CIImage *srcCI = [CIImage imageWithCVPixelBuffer:srcPB];
+  CIImage *enhanced = applyEnhancementFilters(srcCI, enhanceDark, sharpness);
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  [ciContext render:enhanced toCVPixelBuffer:outPB bounds:CGRectMake(0, 0, (CGFloat)w, (CGFloat)h) colorSpace:cs];
+  CGColorSpaceRelease(cs);
+  return outPB;
+}
+
+static CVPixelBufferRef upscaleTilePixelBufferWithLLSR(
     CGImageRef tile,
     CIContext *ciContext,
     Class configCls,
@@ -184,21 +374,19 @@ static NSArray<NSDictionary *> *processTileWithSR(
     Class frameCls,
     Class procCls,
     NSString *preferredScale,
-    double tileOriginX,
-    double tileOriginY,
-    double tileNormW,
-    double tileNormH,
+    float *outScale,
+    NSInteger *outInW,
+    NSInteger *outInH,
     NSString **outError) {
   NSInteger origW = (NSInteger)CGImageGetWidth(tile);
   NSInteger origH = (NSInteger)CGImageGetHeight(tile);
-  // Pad to >= 96 and even dimensions required by VideoToolbox
   NSInteger inW = MAX(96, ((origW + 1) / 2) * 2);
   NSInteger inH = MAX(96, ((origH + 1) / 2) * 2);
 
   float scale = pickScaleFactor(configCls, inW, inH, preferredScale);
   if (scale <= 0.0f) {
     if (outError) *outError = [NSString stringWithFormat:@"unsupported_dimensions_%ldx%ld", (long)inW, (long)inH];
-    return @[];
+    return NULL;
   }
 
   NSInteger outW = (NSInteger)llround((double)inW * (double)scale);
@@ -209,14 +397,14 @@ static NSArray<NSDictionary *> *processTileWithSR(
                                                                                scaleFactor:scale];
   if (!cfg) {
     if (outError) *outError = @"vt_sr_config_failed";
-    return @[];
+    return NULL;
   }
 
   id<VTFrameProcProto> proc = [[procCls alloc] init];
   NSError *startErr = nil;
   if (![proc startSessionWithConfiguration:cfg error:&startErr]) {
     if (outError) *outError = startErr ? startErr.localizedDescription : @"vt_sr_start_session_failed";
-    return @[];
+    return NULL;
   }
 
   CVPixelBufferRef srcPB = createResolvedPixelBuffer(inW, inH, cfg.sourcePixelBufferAttributes);
@@ -226,13 +414,10 @@ static NSArray<NSDictionary *> *processTileWithSR(
     if (dstPB) CVPixelBufferRelease(dstPB);
     [proc endSession];
     if (outError) *outError = @"vt_sr_pixelbuffer_alloc_failed";
-    return @[];
+    return NULL;
   }
 
-  // Render original tile into bottom-left corner of srcPB (black padding on right/top if padded)
-  CIImage *black = [[CIImage imageWithColor:[CIColor blackColor]] imageByCroppingToRect:CGRectMake(0, 0, inW, inH)];
-  CIImage *tileCI = [CIImage imageWithCGImage:tile];
-  CIImage *composed = [tileCI imageByCompositingOverImage:black];
+  CIImage *composed = padTileByClamping(tile, inW, inH);
   CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
   [ciContext render:composed toCVPixelBuffer:srcPB bounds:CGRectMake(0, 0, inW, inH) colorSpace:cs];
   CGColorSpaceRelease(cs);
@@ -249,7 +434,7 @@ static NSArray<NSDictionary *> *processTileWithSR(
     CVPixelBufferRelease(dstPB);
     [proc endSession];
     if (outError) *outError = @"vt_sr_params_failed";
-    return @[];
+    return NULL;
   }
 
   dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -260,19 +445,354 @@ static NSArray<NSDictionary *> *processTileWithSR(
   }];
   dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
 
-  NSArray<NSDictionary *> *observations = @[];
+  CVPixelBufferRelease(srcPB);
+  [proc endSession];
+
   if (procErr) {
     if (outError) *outError = procErr.localizedDescription ?: @"vt_sr_process_failed";
-  } else {
-    double mapScaleX = (double)inW / (double)origW;
-    double mapScaleY = (double)inH / (double)origH;
-    observations = recognizeVisionOnPixelBuffer(dstPB, mapScaleX, mapScaleY, tileOriginX, tileOriginY, tileNormW, tileNormH, outError);
+    CVPixelBufferRelease(dstPB);
+    return NULL;
   }
 
+  if (outScale) *outScale = scale;
+  if (outInW) *outInW = inW;
+  if (outInH) *outInH = inH;
+  return dstPB;
+}
+
+static CVPixelBufferRef upscaleTilePixelBufferWithHQSR(
+    CGImageRef tile,
+    CIContext *ciContext,
+    NSInteger *outInW,
+    NSInteger *outInH,
+    NSString **outError) {
+  Class cfgCls = Nil, paramsCls = Nil, frameCls = Nil, procCls = Nil;
+  if (!hasHighQualitySR(&cfgCls, &paramsCls, &frameCls, &procCls)) {
+    return NULL;
+  }
+  NSInteger origW = (NSInteger)CGImageGetWidth(tile);
+  NSInteger origH = (NSInteger)CGImageGetHeight(tile);
+  NSInteger inW = MAX(96, ((origW + 1) / 2) * 2);
+  NSInteger inH = MAX(96, ((origH + 1) / 2) * 2);
+  if (inW > 480 || inH > 360) return NULL;
+
+  NSInteger revision = [cfgCls respondsToSelector:@selector(defaultRevision)]
+      ? [(id<VTHQSRConfigProto>)cfgCls defaultRevision]
+      : 1;
+  // inputType = 2 (.image), qualityPrioritization = 1 (.normal)
+  id<VTHQSRConfigProto> cfg = [(id<VTHQSRConfigProto>)[cfgCls alloc] initWithFrameWidth:inW
+                                                                            frameHeight:inH
+                                                                            scaleFactor:4
+                                                                              inputType:2
+                                                                     usePrecomputedFlow:NO
+                                                                  qualityPrioritization:1
+                                                                               revision:revision];
+  if (!cfg || [cfg configurationModelStatus] != 2) {
+    return NULL;
+  }
+
+  id<VTFrameProcProto> proc = [[procCls alloc] init];
+  NSError *startErr = nil;
+  if (![proc startSessionWithConfiguration:cfg error:&startErr]) {
+    if (outError) *outError = startErr ? startErr.localizedDescription : @"vt_hqsr_start_failed";
+    return NULL;
+  }
+
+  CVPixelBufferRef srcPB = createResolvedPixelBuffer(inW, inH, cfg.sourcePixelBufferAttributes);
+  CVPixelBufferRef dstPB = createResolvedPixelBuffer(inW * 4, inH * 4, cfg.destinationPixelBufferAttributes);
+  if (!srcPB || !dstPB) {
+    if (srcPB) CVPixelBufferRelease(srcPB);
+    if (dstPB) CVPixelBufferRelease(dstPB);
+    [proc endSession];
+    return NULL;
+  }
+
+  CIImage *composed = padTileByClamping(tile, inW, inH);
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  [ciContext render:composed toCVPixelBuffer:srcPB bounds:CGRectMake(0, 0, inW, inH) colorSpace:cs];
+  CGColorSpaceRelease(cs);
+
+  CMTime pts = CMTimeMake(0, 30);
+  id srcFrame = [(id<VTFPFrameProto>)[frameCls alloc] initWithBuffer:srcPB presentationTimeStamp:pts];
+  id dstFrame = [(id<VTFPFrameProto>)[frameCls alloc] initWithBuffer:dstPB presentationTimeStamp:pts];
+  // submissionMode = 1 (.random)
+  id params = (srcFrame && dstFrame)
+      ? [(id<VTHQSRParamsProto>)[paramsCls alloc] initWithSourceFrame:srcFrame
+                                                        previousFrame:nil
+                                                  previousOutputFrame:nil
+                                                          opticalFlow:nil
+                                                       submissionMode:1
+                                                     destinationFrame:dstFrame]
+      : nil;
+  if (!params) {
+    CVPixelBufferRelease(srcPB);
+    CVPixelBufferRelease(dstPB);
+    [proc endSession];
+    return NULL;
+  }
+
+  dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+  __block NSError *procErr = nil;
+  [proc processWithParameters:params completionHandler:^(__unused id completedParams, NSError * _Nullable err) {
+    procErr = err;
+    dispatch_semaphore_signal(sem);
+  }];
+  dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+
   CVPixelBufferRelease(srcPB);
-  CVPixelBufferRelease(dstPB);
   [proc endSession];
-  return observations;
+
+  if (procErr) {
+    if (outError) *outError = procErr.localizedDescription ?: @"vt_hqsr_process_failed";
+    CVPixelBufferRelease(dstPB);
+    return NULL;
+  }
+
+  if (outInW) *outInW = inW;
+  if (outInH) *outInH = inH;
+  return dstPB;
+}
+
+static NSArray<NSDictionary *> *processTileWithSR(
+    CGImageRef tile,
+    CIContext *ciContext,
+    Class configCls,
+    Class paramsCls,
+    Class frameCls,
+    Class procCls,
+    NSString *preferredScale,
+    BOOL allowHQFallback,
+    double tileOriginX,
+    double tileOriginY,
+    double tileNormW,
+    double tileNormH,
+    NSString **outError) {
+  NSInteger origW = (NSInteger)CGImageGetWidth(tile);
+  NSInteger origH = (NSInteger)CGImageGetHeight(tile);
+  float usedScale = 0.0f;
+  NSInteger inW = 0, inH = 0;
+  CVPixelBufferRef dstPB = upscaleTilePixelBufferWithLLSR(
+      tile, ciContext, configCls, paramsCls, frameCls, procCls,
+      preferredScale, &usedScale, &inW, &inH, outError);
+  if (!dstPB) {
+    return @[];
+  }
+
+  double mapScaleX = (double)inW / (double)origW;
+  double mapScaleY = (double)inH / (double)origH;
+  NSMutableArray<NSDictionary *> *merged = [NSMutableArray array];
+  NSArray<NSDictionary *> *baseObs = recognizeVisionOnPixelBuffer(
+      dstPB, mapScaleX, mapScaleY, tileOriginX, tileOriginY, tileNormW, tileNormH, outError);
+  mergeObservations(merged, baseObs);
+
+  // Night / low-contrast dual-pass OCR when base pass did not reach a high-confidence plate-length read.
+  if (!hasStrongPlateLikeText(merged)) {
+    CVPixelBufferRef enhancedPB = renderEnhancedPixelBuffer(dstPB, ciContext, YES, 0.55f);
+    if (enhancedPB) {
+      NSString *enhErr = nil;
+      NSArray<NSDictionary *> *enhObs = recognizeVisionOnPixelBuffer(
+          enhancedPB, mapScaleX, mapScaleY, tileOriginX, tileOriginY, tileNormW, tileNormH, &enhErr);
+      mergeObservations(merged, enhObs);
+      CVPixelBufferRelease(enhancedPB);
+    }
+  }
+  CVPixelBufferRelease(dstPB);
+
+  // Compact single-region HQ 4x fallback when LLSR did not recover alphanumeric plate text.
+  if (allowHQFallback && origW <= 360 && origH <= 240 && !hasCandidateAlnumText(merged)) {
+    NSInteger hqInW = 0, hqInH = 0;
+    NSString *hqErr = nil;
+    CVPixelBufferRef hqPB = upscaleTilePixelBufferWithHQSR(tile, ciContext, &hqInW, &hqInH, &hqErr);
+    if (hqPB) {
+      double hqMapX = (double)hqInW / (double)origW;
+      double hqMapY = (double)hqInH / (double)origH;
+      NSArray<NSDictionary *> *hqObs = recognizeVisionOnPixelBuffer(
+          hqPB, hqMapX, hqMapY, tileOriginX, tileOriginY, tileNormW, tileNormH, NULL);
+      mergeObservations(merged, hqObs);
+      if (!hasStrongPlateLikeText(merged)) {
+        CVPixelBufferRef hqEnhPB = renderEnhancedPixelBuffer(hqPB, ciContext, YES, 0.55f);
+        if (hqEnhPB) {
+          NSArray<NSDictionary *> *hqEnhObs = recognizeVisionOnPixelBuffer(
+              hqEnhPB, hqMapX, hqMapY, tileOriginX, tileOriginY, tileNormW, tileNormH, NULL);
+          mergeObservations(merged, hqEnhObs);
+          CVPixelBufferRelease(hqEnhPB);
+        }
+      }
+      CVPixelBufferRelease(hqPB);
+    }
+  }
+
+  return merged;
+}
+
+static BOOL writeCIImageToPath(CIImage *image, CIContext *ciContext, NSString *outputPath) {
+  CGRect extent = image.extent;
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGImageRef rendered = [ciContext createCGImage:image fromRect:extent format:kCIFormatRGBA8 colorSpace:cs];
+  CGColorSpaceRelease(cs);
+  if (!rendered) return NO;
+
+  BOOL isPng = [[[outputPath pathExtension] lowercaseString] isEqualToString:@"png"];
+  CFStringRef uti = isPng ? CFSTR("public.png") : CFSTR("public.jpeg");
+  NSURL *outURL = [NSURL fileURLWithPath:outputPath];
+  CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)outURL, uti, 1, NULL);
+  if (!dest) {
+    CGImageRelease(rendered);
+    return NO;
+  }
+  NSDictionary *props = isPng ? @{} : @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.92};
+  CGImageDestinationAddImage(dest, rendered, (__bridge CFDictionaryRef)props);
+  BOOL ok = CGImageDestinationFinalize(dest);
+  CFRelease(dest);
+  CGImageRelease(rendered);
+  return ok;
+}
+
+static int runUpscaleImageMode(
+    NSString *inputPath,
+    NSString *outputPath,
+    NSString *cropSpec,
+    BOOL enhanceDark,
+    NSString *quality,
+    BOOL llSupported,
+    Class configCls,
+    Class paramsCls,
+    Class frameCls,
+    Class procCls) {
+  if (!inputPath.length || !outputPath.length) {
+    NSDictionary *err = @{@"ok": @NO, @"error": @"missing_input_or_output"};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:err options:0 error:nil];
+    if (json) [[NSFileHandle fileHandleWithStandardOutput] writeData:json];
+    return 1;
+  }
+
+  CGImageRef full = loadCGImageFromPath(inputPath);
+  if (!full) {
+    NSDictionary *err = @{@"ok": @NO, @"error": @"image_unreadable"};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:err options:0 error:nil];
+    if (json) [[NSFileHandle fileHandleWithStandardOutput] writeData:json];
+    return 1;
+  }
+
+  NSInteger fullW = (NSInteger)CGImageGetWidth(full);
+  NSInteger fullH = (NSInteger)CGImageGetHeight(full);
+  CGImageRef target = CGImageRetain(full);
+
+  if (cropSpec.length > 0) {
+    NSArray<NSString *> *parts = [cropSpec componentsSeparatedByString:@","];
+    if (parts.count == 4) {
+      double cx = fmax(0.0, fmin(1.0, [parts[0] doubleValue]));
+      double cy = fmax(0.0, fmin(1.0, [parts[1] doubleValue]));
+      double cw = fmax(0.0001, fmin(1.0 - cx, [parts[2] doubleValue]));
+      double ch = fmax(0.0001, fmin(1.0 - cy, [parts[3] doubleValue]));
+      NSInteger px = MIN(fullW - 2, (NSInteger)floor(cx * (double)fullW));
+      NSInteger py = MIN(fullH - 2, (NSInteger)floor(cy * (double)fullH));
+      NSInteger pw = MIN(fullW - px, MAX(2, (NSInteger)floor(cw * (double)fullW)));
+      NSInteger ph = MIN(fullH - py, MAX(2, (NSInteger)floor(ch * (double)fullH)));
+      CGImageRef cropped = CGImageCreateWithImageInRect(full, CGRectMake(px, py, pw, ph));
+      if (cropped) {
+        CGImageRelease(target);
+        target = cropped;
+      }
+    }
+  }
+  CGImageRelease(full);
+
+  NSInteger origW = (NSInteger)CGImageGetWidth(target);
+  NSInteger origH = (NSInteger)CGImageGetHeight(target);
+  CIContext *ciContext = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @NO}];
+
+  NSString *backend = @"coreimage-lanczos";
+  float scale = 2.0f;
+  CIImage *resultCI = nil;
+
+  // For oversized crops (> 1280x720), cap processing size cleanly before Lanczos enhancement.
+  BOOL wantHQ = [quality isEqualToString:@"hq"];
+  if (wantHQ && origW <= 480 && origH <= 360) {
+    NSInteger hqInW = 0, hqInH = 0;
+    NSString *hqErr = nil;
+    CVPixelBufferRef hqPB = upscaleTilePixelBufferWithHQSR(target, ciContext, &hqInW, &hqInH, &hqErr);
+    if (hqPB) {
+      backend = @"videotoolbox-hq-sr";
+      scale = 4.0f;
+      NSInteger outW = MIN((NSInteger)CVPixelBufferGetWidth(hqPB), (NSInteger)llround((double)origW * 4.0));
+      NSInteger outH = MIN((NSInteger)CVPixelBufferGetHeight(hqPB), (NSInteger)llround((double)origH * 4.0));
+      CIImage *srCI = [[CIImage imageWithCVPixelBuffer:hqPB] imageByCroppingToRect:CGRectMake(0, 0, outW, outH)];
+      resultCI = applyEnhancementFilters(srCI, enhanceDark, enhanceDark ? 0.50f : 0.30f);
+      // Retain backing via CGImage render before releasing CVPixelBuffer.
+      CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+      CGImageRef snap = [ciContext createCGImage:resultCI fromRect:resultCI.extent format:kCIFormatRGBA8 colorSpace:cs];
+      CGColorSpaceRelease(cs);
+      CVPixelBufferRelease(hqPB);
+      if (snap) {
+        resultCI = [CIImage imageWithCGImage:snap];
+        CGImageRelease(snap);
+      } else {
+        resultCI = nil;
+      }
+    }
+  }
+
+  if (!resultCI && llSupported && origW <= 1280 && origH <= 720) {
+    float llScale = 0.0f;
+    NSInteger llInW = 0, llInH = 0;
+    NSString *llErr = nil;
+    CVPixelBufferRef llPB = upscaleTilePixelBufferWithLLSR(
+        target, ciContext, configCls, paramsCls, frameCls, procCls,
+        @"auto", &llScale, &llInW, &llInH, &llErr);
+    if (llPB) {
+      backend = @"videotoolbox-ll-sr";
+      scale = llScale;
+      NSInteger outW = MIN((NSInteger)CVPixelBufferGetWidth(llPB), (NSInteger)llround((double)origW * (double)llScale));
+      NSInteger outH = MIN((NSInteger)CVPixelBufferGetHeight(llPB), (NSInteger)llround((double)origH * (double)llScale));
+      CIImage *srCI = [[CIImage imageWithCVPixelBuffer:llPB] imageByCroppingToRect:CGRectMake(0, 0, outW, outH)];
+      CIImage *filtered = applyEnhancementFilters(srCI, enhanceDark, enhanceDark ? 0.50f : 0.30f);
+      CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+      CGImageRef snap = [ciContext createCGImage:filtered fromRect:filtered.extent format:kCIFormatRGBA8 colorSpace:cs];
+      CGColorSpaceRelease(cs);
+      CVPixelBufferRelease(llPB);
+      if (snap) {
+        resultCI = [CIImage imageWithCGImage:snap];
+        CGImageRelease(snap);
+      }
+    }
+  }
+
+  if (!resultCI) {
+    backend = @"coreimage-lanczos";
+    scale = (origW <= 480 && origH <= 360) ? 2.0f : (origW <= 960 ? 1.5f : 1.0f);
+    CIImage *srcCI = [CIImage imageWithCGImage:target];
+    if (scale > 1.01f) {
+      CIFilter *lanczos = [CIFilter filterWithName:@"CILanczosScaleTransform"];
+      if (lanczos) {
+        [lanczos setValue:srcCI forKey:kCIInputImageKey];
+        [lanczos setValue:@(scale) forKey:kCIInputScaleKey];
+        [lanczos setValue:@1.0 forKey:kCIInputAspectRatioKey];
+        if (lanczos.outputImage) srcCI = lanczos.outputImage;
+      }
+    }
+    NSInteger outW = MAX(2, (NSInteger)llround((double)origW * (double)scale));
+    NSInteger outH = MAX(2, (NSInteger)llround((double)origH * (double)scale));
+    resultCI = applyEnhancementFilters([srcCI imageByCroppingToRect:CGRectMake(0, 0, outW, outH)], enhanceDark, enhanceDark ? 0.55f : 0.35f);
+  }
+
+  CGImageRelease(target);
+  NSInteger finalW = MAX(1, (NSInteger)llround(resultCI.extent.size.width));
+  NSInteger finalH = MAX(1, (NSInteger)llround(resultCI.extent.size.height));
+  BOOL wrote = writeCIImageToPath(resultCI, ciContext, outputPath);
+
+  NSDictionary *payload = @{
+    @"ok": @(wrote),
+    @"backend": backend,
+    @"scale": @(scale),
+    @"inputWidth": @(origW),
+    @"inputHeight": @(origH),
+    @"outputWidth": @(finalW),
+    @"outputHeight": @(finalH),
+  };
+  NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingWithoutEscapingSlashes error:nil];
+  if (json) [[NSFileHandle fileHandleWithStandardOutput] writeData:json];
+  return wrote ? 0 : 1;
 }
 
 static NSDictionary *processImagePath(
@@ -293,18 +813,18 @@ static NSDictionary *processImagePath(
   NSMutableArray<NSDictionary *> *allObs = [NSMutableArray array];
   NSString *lastError = nil;
 
-  // Determine whether the whole image fits directly in Low-Latency SR (2x up to 960x960, or 1.5x up to 1280x1280)
+  // Determine whether the whole image fits directly in Low-Latency SR (4x <= 480x360, 2x <= 960x720, 1.5x <= 1280x720)
   NSInteger paddedW = MAX(96, ((fullW + 1) / 2) * 2);
   NSInteger paddedH = MAX(96, ((fullH + 1) / 2) * 2);
   BOOL directFits = pickScaleFactor(configCls, paddedW, paddedH, preferredScale) > 0.0f;
 
   if (directFits) {
     NSArray<NSDictionary *> *obs = processTileWithSR(
-        full, ciContext, configCls, paramsCls, frameCls, procCls, preferredScale,
+        full, ciContext, configCls, paramsCls, frameCls, procCls, preferredScale, YES,
         0.0, 0.0, 1.0, 1.0, &lastError);
-    [allObs addObjectsFromArray:obs];
+    mergeObservations(allObs, obs);
   } else {
-    // Tile large frames into <= 960x720 overlapping blocks so 2x Low-Latency SR stays within hardware limits.
+    // Tile large frames into <= 960x720 overlapping blocks so Low-Latency SR stays within hardware limits.
     const NSInteger maxTileW = 960;
     const NSInteger maxTileH = 720;
     const NSInteger overlap = 64;
@@ -332,9 +852,9 @@ static NSDictionary *processImagePath(
 
           NSString *tileErr = nil;
           NSArray<NSDictionary *> *obs = processTileWithSR(
-              tile, ciContext, configCls, paramsCls, frameCls, procCls, preferredScale,
+              tile, ciContext, configCls, paramsCls, frameCls, procCls, preferredScale, NO,
               tileOriginX, tileOriginY, tileNormW, tileNormH, &tileErr);
-          [allObs addObjectsFromArray:obs];
+          mergeObservations(allObs, obs);
           if (tileErr && !lastError) lastError = tileErr;
           CGImageRelease(tile);
         }
@@ -356,6 +876,11 @@ int main(int argc, const char * argv[]) {
 
     BOOL checkOnly = NO;
     NSString *preferredScale = @"auto";
+    NSString *upscaleInput = nil;
+    NSString *upscaleOutput = nil;
+    NSString *cropSpec = nil;
+    BOOL enhanceDark = NO;
+    NSString *quality = @"fast";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
 
     for (int i = 1; i < argc; i++) {
@@ -364,22 +889,54 @@ int main(int argc, const char * argv[]) {
         checkOnly = YES;
       } else if ([arg isEqualToString:@"--scale"] && i + 1 < argc) {
         preferredScale = [NSString stringWithUTF8String:argv[++i]];
+      } else if ([arg isEqualToString:@"--upscale-image"] && i + 1 < argc) {
+        upscaleInput = [NSString stringWithUTF8String:argv[++i]];
+      } else if ([arg isEqualToString:@"--output"] && i + 1 < argc) {
+        upscaleOutput = [NSString stringWithUTF8String:argv[++i]];
+      } else if ([arg isEqualToString:@"--crop"] && i + 1 < argc) {
+        cropSpec = [NSString stringWithUTF8String:argv[++i]];
+      } else if ([arg isEqualToString:@"--dark"] && i + 1 < argc) {
+        enhanceDark = [[NSString stringWithUTF8String:argv[++i]] isEqualToString:@"1"];
+      } else if ([arg isEqualToString:@"--quality"] && i + 1 < argc) {
+        quality = [NSString stringWithUTF8String:argv[++i]];
       } else {
         [paths addObject:arg];
       }
     }
 
     if (checkOnly) {
-      NSArray<NSNumber *> *scales = available
-          ? [(id<VTLLSRConfigProto>)configCls supportedScaleFactorsForFrameWidth:640 frameHeight:360]
+      NSArray<NSNumber *> *compactScales = available
+          ? [(id<VTLLSRConfigProto>)configCls supportedScaleFactorsForFrameWidth:320 frameHeight:180]
           : @[];
+      Class hqCfgCls = Nil;
+      BOOL hqReady = NO;
+      if (hasHighQualitySR(&hqCfgCls, NULL, NULL, NULL)) {
+        NSInteger rev = [hqCfgCls respondsToSelector:@selector(defaultRevision)]
+            ? [(id<VTHQSRConfigProto>)hqCfgCls defaultRevision]
+            : 1;
+        id<VTHQSRConfigProto> hqProbe = [(id<VTHQSRConfigProto>)[hqCfgCls alloc] initWithFrameWidth:320
+                                                                                        frameHeight:180
+                                                                                        scaleFactor:4
+                                                                                          inputType:2
+                                                                                 usePrecomputedFlow:NO
+                                                                              qualityPrioritization:1
+                                                                                           revision:rev];
+        hqReady = (hqProbe != nil && [hqProbe configurationModelStatus] == 2);
+      }
       NSDictionary *info = @{
         @"supported": @(available),
-        @"scales": scales ?: @[],
+        @"scales": compactScales ?: @[],
+        @"hq4xReady": @(hqReady),
       };
       NSData *json = [NSJSONSerialization dataWithJSONObject:info options:0 error:nil];
       if (json) [[NSFileHandle fileHandleWithStandardOutput] writeData:json];
       return available ? 0 : 1;
+    }
+
+    if (upscaleInput != nil) {
+      return runUpscaleImageMode(
+          upscaleInput, upscaleOutput, cropSpec, enhanceDark, quality,
+          available, configCls, paramsCls, frameCls, procCls);
     }
 
     if (!available) {
