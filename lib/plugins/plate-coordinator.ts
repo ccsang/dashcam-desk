@@ -14,6 +14,7 @@ export interface PlateInput {
   crops?: ReadonlyMap<string, NormalizedBox>;
   explicit?: boolean;
   signal?: AbortSignal;
+  selectPaths?: (plugin: ActivePlugin<'plate.recognizer@1'>, defaultPaths: string[]) => string[];
   onStats?(stage: 'vision' | 'plate', stats: OcrCacheStats): void;
 }
 const maxJpeg = 2 * 1024 * 1024;
@@ -90,10 +91,11 @@ export class PlateRecognitionCoordinator {
     const tasks = this.entries.filter(entry => entry.manifest.stages?.includes(stage) &&
       (entry.manifest.runtime !== 'quickjs-wasm' || options.explicit)).map(plugin => {
       const usesTargetBoxes = Boolean(trustedTarget && plugin.manifest.runtime !== 'quickjs-wasm' && plugin.manifest.acceptsTargetBoxes);
+      const basePaths = usesTargetBoxes && trustedTarget ? [trustedTarget.path] : paths;
       return {
         plugin,
         stage,
-        paths: usesTargetBoxes && trustedTarget ? [trustedTarget.path] : paths,
+        paths: !usesTargetBoxes && options.selectPaths ? options.selectPaths(plugin, basePaths) : basePaths,
         targetBoxes: usesTargetBoxes && trustedTarget ? trustedTarget.boxes : undefined,
       };
     });

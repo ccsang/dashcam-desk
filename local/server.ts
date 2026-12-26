@@ -89,6 +89,7 @@ async function applyMyGoPlateDefaults(packageRoot: string) {
 // may bind processing/storage to the source workspace while keeping the static
 // client beside this server inside the app bundle.
 const packageRoot=resolve(fileURLToPath(new URL('../../',import.meta.url)));
+if (!process.env.ACCIDANT_APP_ROOT) process.env.ACCIDANT_APP_ROOT = packageRoot;
 const testProfile=isDesktopTest()?desktopProfile({channel:'test',testRoot:process.env.ACCIDANT_TEST_ROOT,
   workspaceRoot:resolve(process.env.ACCIDANT_TEST_ROOT||'', 'workspace')},{}):null;
 if(testProfile?.channel==='test'){

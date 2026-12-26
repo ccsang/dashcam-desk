@@ -253,3 +253,111 @@ void test('upscaleFrameRegionWithHelper renders 4x super-resolved crop and resol
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+void test('upscaleFrameRegionWithHelper stitches 4x tiled LLSR with exact quadrant orientation and auto-dark luminance detection', async (t) => {
+  if (!isVideoToolboxSuperResHostSupported()) {
+    t.skip('Host is not macOS 26+ Apple Silicon');
+    return;
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'vt-sr-tiled4x-'));
+  const quadPath = join(dir, 'quad-640x396.png');
+  const quadOut = join(dir, 'quad-2560x1584.jpg');
+  const darkPath = join(dir, 'dark-240x160.png');
+  const darkOut = join(dir, 'dark-out.jpg');
+  const brightPath = join(dir, 'bright-240x160.png');
+  const brightOut = join(dir, 'bright-out.jpg');
+  try {
+    // 640x396 (> 480x360) forces 2x2 overlapping tiled 4x LLSR -> 2560x1584.
+    execFileSync('/usr/bin/swift', [
+      '-e',
+      `
+      import AppKit
+      func makeSolidQuad(_ path: String) {
+        let w = 640, h = 396
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        // AppKit uses bottom-left origin.
+        NSColor(srgbRed: 0.86, green: 0.16, blue: 0.16, alpha: 1).setFill() // top-left red
+        NSRect(x: 0, y: h/2, width: w/2, height: h/2).fill()
+        NSColor(srgbRed: 0.16, green: 0.78, blue: 0.24, alpha: 1).setFill() // top-right green
+        NSRect(x: w/2, y: h/2, width: w/2, height: h/2).fill()
+        NSColor(srgbRed: 0.16, green: 0.31, blue: 0.86, alpha: 1).setFill() // bottom-left blue
+        NSRect(x: 0, y: 0, width: w/2, height: h/2).fill()
+        NSColor(srgbRed: 0.90, green: 0.82, blue: 0.16, alpha: 1).setFill() // bottom-right yellow
+        NSRect(x: w/2, y: 0, width: w/2, height: h/2).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+      }
+      func makeSolid(_ path: String, _ v: CGFloat) {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 240, pixelsHigh: 160, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(srgbRed: v, green: v, blue: v, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 240, height: 160).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+      }
+      makeSolidQuad("${quadPath}")
+      makeSolid("${darkPath}", 0.08)
+      makeSolid("${brightPath}", 0.75)
+      `,
+    ], { timeout: 20_000 });
+
+    const quadMeta = await upscaleFrameRegionWithHelper(quadPath, quadOut, {
+      scale: '4',
+      enhanceDark: false,
+      quality: 'fast',
+    });
+    assert.ok(quadMeta && quadMeta.ok);
+    assert.equal(quadMeta.backend, 'videotoolbox-ll-sr');
+    assert.equal(quadMeta.scale, 4);
+    assert.equal(quadMeta.inputWidth, 640);
+    assert.equal(quadMeta.inputHeight, 396);
+    assert.equal(quadMeta.outputWidth, 2560);
+    assert.equal(quadMeta.outputHeight, 1584);
+    assert.equal(quadMeta.darkEnhanced, false);
+
+    // Sample all 4 quadrants in top-left coordinates to verify zero vertical/horizontal flip or swap.
+    const sampledJson = execFileSync('/usr/bin/swift', [
+      '-e',
+      `
+      import AppKit
+      let img = NSImage(contentsOfFile: "${quadOut}")!
+      var rect = NSRect(origin: .zero, size: img.size)
+      let cg = img.cgImage(forProposedRect: &rect, context: nil, hints: nil)!
+      let rep = NSBitmapImageRep(cgImage: cg)
+      func px(_ x: Int, _ y: Int) -> [Int] {
+        let c = rep.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
+        return [Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded())]
+      }
+      let obj: [String: [Int]] = [
+        "tl": px(640, 396),
+        "tr": px(1920, 396),
+        "bl": px(640, 1188),
+        "br": px(1920, 1188),
+      ]
+      let data = try! JSONSerialization.data(withJSONObject: obj)
+      print(String(data: data, encoding: .utf8)!)
+      `,
+    ], { encoding: 'utf8', timeout: 20_000 });
+    const q = JSON.parse(sampledJson) as Record<'tl' | 'tr' | 'bl' | 'br', [number, number, number]>;
+    assert.ok(q.tl[0] > 180 && q.tl[1] < 90 && q.tl[2] < 90, `TL must be red, got ${q.tl.join(',')}`);
+    assert.ok(q.tr[1] > 150 && q.tr[0] < 90 && q.tr[2] < 100, `TR must be green, got ${q.tr.join(',')}`);
+    assert.ok(q.bl[2] > 180 && q.bl[0] < 90, `BL must be blue, got ${q.bl.join(',')}`);
+    assert.ok(q.br[0] > 180 && q.br[1] > 170 && q.br[2] < 90, `BR must be yellow, got ${q.br.join(',')}`);
+
+    const darkMeta = await upscaleFrameRegionWithHelper(darkPath, darkOut, { scale: '4', enhanceDark: 'auto' });
+    assert.ok(darkMeta && darkMeta.ok);
+    assert.equal(darkMeta.darkEnhanced, true);
+    assert.ok((darkMeta.luminance ?? 1) < 0.24, `Expected dark luminance < 0.24, got ${darkMeta.luminance}`);
+
+    const brightMeta = await upscaleFrameRegionWithHelper(brightPath, brightOut, { scale: '4', enhanceDark: 'auto' });
+    assert.ok(brightMeta && brightMeta.ok);
+    assert.equal(brightMeta.darkEnhanced, false);
+    assert.ok((brightMeta.luminance ?? 0) > 0.5, `Expected bright luminance > 0.5, got ${brightMeta.luminance}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

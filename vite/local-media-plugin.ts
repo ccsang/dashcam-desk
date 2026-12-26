@@ -98,7 +98,7 @@ import { buildScanApiResponse, type ScanApiResponse, type ScanEvent } from './sc
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const execFileAsync = promisify(execFile);
-const upscalePreviewCache = new Map<string, { jpeg: Buffer; backend: string; scale: string; size: string }>();
+const upscalePreviewCache = new Map<string, { jpeg: Buffer; backend: string; scale: string; size: string; darkEnhanced: boolean; luminance: string }>();
 // Full cloud traces are persisted with reviews; keep ordinary endpoints small.
 const MAX_REVIEW_BODY_BYTES = 2 * 1024 * 1024;
 const TOOL_CHECK_TIMEOUT_MS = 2_500;
@@ -2493,9 +2493,12 @@ export function installRoutes(
           } catch {
             throw new HttpError(400, 'invalid_crop', '选区参数无效。');
           }
-          const enhanceDark = url.searchParams.get('dark') === '1';
+          const rawScale = url.searchParams.get('scale');
+          const scaleParam = rawScale === '2' ? '2' : '4';
+          const rawDark = url.searchParams.get('dark');
+          const enhanceDark: boolean | 'auto' = rawDark === '1' ? true : rawDark === '0' ? false : 'auto';
           const quality = url.searchParams.get('quality') === 'hq' ? 'hq' : 'fast';
-          const cacheKey = `${file.id}:${index.fingerprint(file)}:${offset.toFixed(6)}:${box.x.toFixed(5)},${box.y.toFixed(5)},${box.width.toFixed(5)},${box.height.toFixed(5)}:${enhanceDark ? 1 : 0}:${quality}`;
+          const cacheKey = `${file.id}:${index.fingerprint(file)}:${offset.toFixed(6)}:${box.x.toFixed(5)},${box.y.toFixed(5)},${box.width.toFixed(5)},${box.height.toFixed(5)}:${scaleParam}:${rawDark ?? 'auto'}:${quality}`;
           let cached = upscalePreviewCache.get(cacheKey);
           if (!cached) {
             const sourceJpeg = await previewFrame(file, offset);
@@ -2506,6 +2509,7 @@ export function installRoutes(
               await writeFile(inputPath, sourceJpeg);
               const srMeta = await upscaleFrameRegionWithHelper(inputPath, outputPath, {
                 crop: box,
+                scale: scaleParam,
                 enhanceDark,
                 quality,
                 signal: controller.signal,
@@ -2517,6 +2521,8 @@ export function installRoutes(
                   backend: srMeta.backend,
                   scale: String(srMeta.scale),
                   size: `${srMeta.inputWidth}x${srMeta.inputHeight}->${srMeta.outputWidth}x${srMeta.outputHeight}`,
+                  darkEnhanced: Boolean(srMeta.darkEnhanced),
+                  luminance: typeof srMeta.luminance === 'number' ? String(srMeta.luminance) : '',
                 };
               } else {
                 let dims = parseImageDimensionsFromHeader(sourceJpeg);
@@ -2541,12 +2547,14 @@ export function installRoutes(
                 const cy = Math.min(probeH - 2, Math.floor(box.y * probeH));
                 const cw = Math.min(probeW - cx, Math.max(2, Math.floor(box.width * probeW)));
                 const ch = Math.min(probeH - cy, Math.max(2, Math.floor(box.height * probeH)));
-                const scaleFactor = cw <= 480 && ch <= 360 ? 2 : cw <= 960 ? 1.5 : 1;
+                const wantScale = scaleParam === '2' ? 2 : 4;
+                const scaleFactor = Math.max(1, Math.min(wantScale, Math.min(3840 / cw, 2160 / ch)));
                 const outW = Math.max(2, Math.round((cw * scaleFactor) / 2) * 2);
                 const outH = Math.max(2, Math.round((ch * scaleFactor) / 2) * 2);
+                const applyDark = enhanceDark === true;
                 const vfParts = [`crop=${cw}:${ch}:${cx}:${cy}`];
-                if (scaleFactor > 1) vfParts.push(`scale=${outW}:${outH}:flags=lanczos`);
-                if (enhanceDark) vfParts.push('eq=brightness=0.06:contrast=1.22:gamma=1.35');
+                if (scaleFactor > 1.01) vfParts.push(`scale=${outW}:${outH}:flags=lanczos`);
+                if (applyDark) vfParts.push('eq=brightness=0.06:contrast=1.22:gamma=1.35');
                 vfParts.push('unsharp=5:5:0.6');
                 await execFileAsync(
                   'ffmpeg',
@@ -2557,8 +2565,10 @@ export function installRoutes(
                 cached = {
                   jpeg: bytes,
                   backend: 'ffmpeg-lanczos',
-                  scale: String(scaleFactor),
+                  scale: String(Number((outW / cw).toFixed(2))),
                   size: `${cw}x${ch}->${outW}x${outH}`,
+                  darkEnhanced: applyDark,
+                  luminance: '',
                 };
               }
               if (upscalePreviewCache.size >= 24) {
@@ -2578,6 +2588,8 @@ export function installRoutes(
             'X-Accidant-Upscale-Backend': cached.backend,
             'X-Accidant-Upscale-Scale': cached.scale,
             'X-Accidant-Upscale-Size': cached.size,
+            'X-Accidant-Upscale-Dark': cached.darkEnhanced ? '1' : '0',
+            ...(cached.luminance ? { 'X-Accidant-Upscale-Luminance': cached.luminance } : {}),
           });
           response.end(cached.jpeg);
           return;
@@ -2666,6 +2678,16 @@ export function installRoutes(
           observation?.update({eventId:body.photoId,action:body.mode==='target'?'target':'region'},body.usage);
         let box;
         if (body.mode !== undefined && body.mode !== 'target') throw new HttpError(400, 'invalid_region', '识别方式无效。');
+        const rawSr = body.superResolution;
+        if (rawSr !== undefined && rawSr !== '4x' && rawSr !== '4x-hq' && rawSr !== 'off') {
+          throw new HttpError(400, 'invalid_region', '超分模式无效。');
+        }
+        const rawDark = body.enhanceDark;
+        if (rawDark !== undefined && rawDark !== 'auto' && typeof rawDark !== 'boolean') {
+          throw new HttpError(400, 'invalid_region', '夜视增强参数无效。');
+        }
+        const superResolution = (rawSr as '4x' | '4x-hq' | 'off' | undefined) ?? '4x';
+        const enhanceDark = (rawDark as boolean | 'auto' | undefined) ?? 'auto';
         try { box = regionBox(body.box, body.mode === 'target'); }
         catch { throw new HttpError(400, 'invalid_region', '请在原图上框选车辆或车牌所在区域。'); }
         const lease = plugins?.capture();
@@ -2675,7 +2697,15 @@ export function installRoutes(
         if (!source?.id || !source.fingerprint || body.offsetSeconds < 0 || body.offsetSeconds > source.durationSeconds)
           throw new HttpError(409, 'region_source_changed', '原片来源或时间已变化，请重新载入当前案件。');
         const configuredPrefix = readOnboardingSettings(index.getPreference(ONBOARDING_PREFERENCE_KEY)).platePrefix || undefined;
-        const result = await recognizePlateRegion({ ...source, id: source.id, fingerprint: source.fingerprint }, body.offsetSeconds, box, { signal: controller.signal, target: body.mode === 'target', defaultRegionPrefix: configuredPrefix, coordinator: coordinator(lease?.snapshot) });
+        const result = await recognizePlateRegion({ ...source, id: source.id, fingerprint: source.fingerprint }, body.offsetSeconds, box, {
+          signal: controller.signal,
+          target: body.mode === 'target',
+          defaultRegionPrefix: configuredPrefix,
+          superResolution,
+          enhanceDark,
+          upscale: upscaleFrameRegionWithHelper,
+          coordinator: coordinator(lease?.snapshot),
+        });
         const file = index.getMediaById(source.id);
         if (!file) throw new HttpError(409, 'region_source_changed', '原片已变化，请重新载入当前案件。');
         await verifyVideo(file);

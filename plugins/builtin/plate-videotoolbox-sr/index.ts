@@ -66,6 +66,7 @@ async function resolveVideoToolboxSourcePath(): Promise<string> {
   const candidates = [
     appRoot ? join(appRoot, 'scripts', 'vt-sr-ocr.m') : undefined,
     resolve('scripts/vt-sr-ocr.m'),
+    fileURLToPath(new URL('../../scripts/vt-sr-ocr.m', import.meta.url)),
     fileURLToPath(new URL('../../../scripts/vt-sr-ocr.m', import.meta.url)),
   ].filter((value): value is string => Boolean(value));
 
@@ -125,6 +126,8 @@ export interface UpscaleFrameRegionResult {
   inputHeight: number;
   outputWidth: number;
   outputHeight: number;
+  darkEnhanced?: boolean;
+  luminance?: number;
 }
 
 export async function upscaleFrameRegionWithHelper(
@@ -132,7 +135,8 @@ export async function upscaleFrameRegionWithHelper(
   outputPath: string,
   options: {
     crop?: NormalizedBox;
-    enhanceDark?: boolean;
+    scale?: '4' | '2' | '1.5' | 'auto';
+    enhanceDark?: boolean | 'auto';
     quality?: 'fast' | 'hq';
     signal?: AbortSignal;
   } = {},
@@ -145,13 +149,12 @@ export async function upscaleFrameRegionWithHelper(
   } catch {
     return null;
   }
-  const args = ['--upscale-image', inputPath, '--output', outputPath];
+  const args = ['--upscale-image', inputPath, '--output', outputPath, '--scale', options.scale ?? '4'];
   if (options.crop) {
     args.push('--crop', `${options.crop.x},${options.crop.y},${options.crop.width},${options.crop.height}`);
   }
-  if (options.enhanceDark) {
-    args.push('--dark', '1');
-  }
+  const darkArg = options.enhanceDark === true ? '1' : options.enhanceDark === false ? '0' : 'auto';
+  args.push('--dark', darkArg);
   if (options.quality === 'hq') {
     args.push('--quality', 'hq');
   }
@@ -175,6 +178,8 @@ export async function upscaleFrameRegionWithHelper(
       inputHeight: Number(parsed.inputHeight ?? 0),
       outputWidth: Number(parsed.outputWidth),
       outputHeight: Number(parsed.outputHeight),
+      darkEnhanced: typeof parsed.darkEnhanced === 'boolean' ? parsed.darkEnhanced : undefined,
+      luminance: typeof parsed.luminance === 'number' && Number.isFinite(parsed.luminance) ? parsed.luminance : undefined,
     };
   } catch {
     options.signal?.throwIfAborted();
@@ -184,8 +189,8 @@ export async function upscaleFrameRegionWithHelper(
 
 function readScaleOption(context?: PluginContext): 'auto' | '4' | '2' | '1.5' {
   const raw = context?.config.scaleFactor;
-  if (raw === '4' || raw === '2' || raw === '1.5') return raw;
-  return 'auto';
+  if (raw === 'auto' || raw === '2' || raw === '1.5') return raw;
+  return '4';
 }
 
 export function videoToolboxSuperResRecognizer(context?: PluginContext): PlateRecognizer {
@@ -224,8 +229,8 @@ export const videoToolboxSuperResPlugin: PluginDefinition = {
   manifest: {
     id: 'builtin.plate.videotoolbox-sr',
     name: 'VideoToolbox 超分补读',
-    description: '利用 macOS 26+ Apple Silicon 神经超分（小选区自动 4× / 2×，夜间暗部双通道增强）强化模糊局部车牌后再识别，不修改原始证据。',
-    version: '1.1.0',
+    description: '利用 macOS 26+ Apple Silicon 神经超分（默认分块 4× 超分，夜间暗部自动双通道增强）强化模糊局部车牌后再识别，不修改原始证据。',
+    version: '1.2.0',
     hostApi: '^1.0',
     runtime: 'trusted-local',
     platforms: ['darwin'],
@@ -240,9 +245,9 @@ export const videoToolboxSuperResPlugin: PluginDefinition = {
       properties: {
         scaleFactor: {
           type: 'string',
-          title: '超分倍率（自动优先 4× / 2×）',
-          enum: ['auto', '4', '2', '1.5'],
-          default: 'auto',
+          title: '超分倍率（默认 4× 分块超分）',
+          enum: ['4', 'auto', '2', '1.5'],
+          default: '4',
         },
       },
     },

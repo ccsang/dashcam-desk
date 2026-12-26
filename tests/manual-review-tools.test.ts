@@ -9,6 +9,8 @@ import {
   recognizePlateRegion,
   regionFrameOffset,
 } from '../lib/recognition/plate-region.ts';
+import { PlateRecognitionCoordinator } from '../lib/plugins/plate-coordinator.ts';
+import type { ActivePlugin } from '../lib/plugins/reconciler.ts';
 import { appendRegionCandidates } from '../lib/review/plate-region.ts';
 import {
   requestReviewAi,
@@ -368,4 +370,97 @@ void test('target read uses one exact frame and explicit rectangle without runni
     const controller = new AbortController(); controller.abort();
     await assert.rejects(recognizePlateRegion(source, 1.01, box, { target: true, signal: controller.signal }), { name: 'AbortError' });
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+void test('region OCR generates 4x SR frame for primary engines, skips re-upscaling for VT-SR, and hides optional unavailable warnings on success', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'region-sr4x-pipeline-'));
+  try {
+    const path = join(root, 'source.mp4');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path]);
+    const source = { id: 'video', fingerprint: 'fp', path, startTime: '2026-12-26T00:00:00Z', durationSeconds: 2 };
+    const seenByEngine = new Map<string, string[]>();
+
+    const makePlugin = (id: string, name: string, stage: 'region-crop' | 'target-refine', fail = false): ActivePlugin<'plate.recognizer@1'> => ({
+      manifest: {
+        id,
+        name,
+        description: name,
+        version: '1.0.0',
+        hostApi: '^1.0',
+        runtime: 'trusted-local',
+        provides: ['plate.recognizer@1'],
+        stages: [stage],
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      ref: { id, name, version: '1.0.0', contentHash: 'h' },
+      configHash: 'c',
+      capability: {
+        async recognize({ frames }) {
+          seenByEngine.set(id, frames.map((f) => f.tempPath));
+          if (fail) throw new Error('optional engine missing');
+          return {
+            results: frames.map((f) => ({
+              path: f.tempPath,
+              engine: id,
+              observations: f.tempPath.endsWith('region-sr4x.jpg')
+                ? [{ text: '粤B88291', confidence: 0.96, box: { x: 0.2, y: 0.3, width: 0.5, height: 0.2 } }]
+                : [],
+            })),
+          };
+        },
+      },
+    });
+
+    const coordinator = new PlateRecognitionCoordinator([
+      makePlugin('builtin.plate.hyperlpr3', 'HyperLPR3 车牌识别', 'region-crop'),
+      makePlugin('builtin.plate.videotoolbox-sr', 'VideoToolbox 超分补读', 'region-crop'),
+      makePlugin('builtin.plate.aux-onnx', 'ONNX 车牌补读', 'target-refine', true),
+    ]);
+
+    const result = await recognizePlateRegion(
+      source,
+      1.0,
+      { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+      {
+        superResolution: '4x',
+        enhanceDark: 'auto',
+        coordinator,
+        upscale: async (_inPath, outPath, opts) => {
+          assert.equal(opts.scale, '4');
+          assert.equal(opts.enhanceDark, 'auto');
+          execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', _inPath, '-vf', 'scale=1280:720', '-frames:v', '1', outPath]);
+          return {
+            ok: true,
+            backend: 'videotoolbox-ll-sr',
+            scale: 4,
+            inputWidth: 320,
+            inputHeight: 180,
+            outputWidth: 1280,
+            outputHeight: 720,
+            darkEnhanced: true,
+            luminance: 0.14,
+          };
+        },
+      },
+    );
+
+    assert.equal(result.superResolution?.applied, true);
+    assert.equal(result.superResolution?.scale, 4);
+    assert.equal(result.superResolution?.darkEnhanced, true);
+    assert.ok(result.steps.some((step) => step.id === 'super-res'));
+
+    const hyperPaths = seenByEngine.get('builtin.plate.hyperlpr3') ?? [];
+    assert.equal(hyperPaths.length, 2);
+    assert.ok(hyperPaths.some((p) => p.endsWith('region-sr4x.jpg')));
+
+    const vtPaths = seenByEngine.get('builtin.plate.videotoolbox-sr') ?? [];
+    assert.equal(vtPaths.length, 1);
+    assert.ok(vtPaths[0].endsWith('region.jpg'));
+
+    assert.equal(result.candidates.length, 1);
+    assert.equal(result.candidates[0].text, '粤B·88291');
+    assert.deepEqual(result.warnings, []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

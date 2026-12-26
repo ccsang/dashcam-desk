@@ -35,6 +35,32 @@ export interface RegionRecognitionStep {
   detail: string;
 }
 
+export interface RegionUpscaleOutput {
+  ok: boolean;
+  backend: string;
+  scale: number;
+  inputWidth: number;
+  inputHeight: number;
+  outputWidth: number;
+  outputHeight: number;
+  darkEnhanced?: boolean;
+  luminance?: number;
+}
+
+export interface RegionSuperResolutionInfo {
+  applied: boolean;
+  backend: string;
+  scale: number;
+  inputWidth: number;
+  inputHeight: number;
+  outputWidth: number;
+  outputHeight: number;
+  darkEnhanced: boolean;
+  luminance?: number;
+}
+
+export type RegionSuperResolutionMode = '4x' | '4x-hq' | 'off';
+
 function collectRawObservations(
   results: readonly VisionResult[],
   crops: ReadonlyMap<string, NormalizedBox>,
@@ -132,6 +158,19 @@ export async function recognizePlateRegion(
     signal?: AbortSignal;
     target?: boolean;
     defaultRegionPrefix?: string;
+    superResolution?: RegionSuperResolutionMode;
+    enhanceDark?: boolean | 'auto';
+    upscale?: (
+      inputPath: string,
+      outputPath: string,
+      opts: {
+        crop?: NormalizedBox;
+        scale?: '4' | '2' | '1.5' | 'auto';
+        enhanceDark?: boolean | 'auto';
+        quality?: 'fast' | 'hq';
+        signal?: AbortSignal;
+      },
+    ) => Promise<RegionUpscaleOutput | null>;
     auxiliary?: typeof readAuxiliaryPlate;
     coordinator?: PlateRecognitionCoordinator;
     recognize?: (paths: string[], engine: string) => Promise<VisionResult[]>;
@@ -273,6 +312,7 @@ export async function recognizePlateRegion(
         ...base,
         box,
         cropDimensions: targetCropDims,
+        superResolution: undefined as RegionSuperResolutionInfo | undefined,
         auxiliaryAvailable: read.available,
         warnings: read.warnings,
         candidates: bind(read.candidates),
@@ -289,10 +329,104 @@ export async function recognizePlateRegion(
       durationMs: Date.now() - startedAt,
       detail: `${dimensions.width}×${dimensions.height} → ${width}×${height} px（${frame.offsetSeconds.toFixed(2)}s）`,
     });
-    const offsets = new Map([[path, frame.offsetSeconds]]);
-    const crops = new Map([[path, crop]]);
+    const srMode: RegionSuperResolutionMode = options.superResolution ?? '4x';
+    const darkPref: boolean | 'auto' = options.enhanceDark ?? 'auto';
+    let superResolution: RegionSuperResolutionInfo | undefined;
+    let srPath: string | null = null;
+    if (!options.recognize && srMode !== 'off') {
+      const srStart = Date.now();
+      const candidateSrPath = join(folder, 'region-sr4x.jpg');
+      try {
+        const meta = options.upscale
+          ? await options.upscale(original, candidateSrPath, {
+              crop,
+              scale: '4',
+              enhanceDark: darkPref,
+              quality: srMode === '4x-hq' ? 'hq' : 'fast',
+              signal,
+            })
+          : null;
+        if (meta && meta.ok) {
+          srPath = candidateSrPath;
+          superResolution = {
+            applied: true,
+            backend: meta.backend,
+            scale: meta.scale,
+            inputWidth: meta.inputWidth || width,
+            inputHeight: meta.inputHeight || height,
+            outputWidth: meta.outputWidth,
+            outputHeight: meta.outputHeight,
+            darkEnhanced: Boolean(meta.darkEnhanced),
+            luminance: meta.luminance,
+          };
+        } else {
+          signal?.throwIfAborted();
+          const maxScale = Math.min(3840 / Math.max(1, width), 2160 / Math.max(1, height));
+          const scaleFactor = Math.max(1, Math.min(4, maxScale));
+          const outW = Math.max(2, Math.round((width * scaleFactor) / 2) * 2);
+          const outH = Math.max(2, Math.round((height * scaleFactor) / 2) * 2);
+          const vfParts: string[] = [];
+          if (scaleFactor > 1.01) vfParts.push(`scale=${outW}:${outH}:flags=lanczos`);
+          if (darkPref === true) vfParts.push('eq=brightness=0.06:contrast=1.22:gamma=1.35');
+          vfParts.push('unsharp=5:5:0.6');
+          await run(
+            'ffmpeg',
+            ['-v', 'error', '-y', '-i', path, '-vf', vfParts.join(','), '-q:v', '1', '-frames:v', '1', candidateSrPath],
+            { signal, timeout: 20_000, windowsHide: true },
+          );
+          srPath = candidateSrPath;
+          superResolution = {
+            applied: true,
+            backend: 'ffmpeg-lanczos',
+            scale: Number((outW / Math.max(1, width)).toFixed(2)),
+            inputWidth: width,
+            inputHeight: height,
+            outputWidth: outW,
+            outputHeight: outH,
+            darkEnhanced: darkPref === true,
+          };
+        }
+        steps.push({
+          id: 'super-res',
+          label: '4× 超分辨率处理',
+          status: 'ok',
+          durationMs: Date.now() - srStart,
+          detail: `${superResolution.inputWidth}×${superResolution.inputHeight} → ${superResolution.outputWidth}×${superResolution.outputHeight} px（${superResolution.scale}×${superResolution.darkEnhanced ? ' · 夜视提亮' : ''}）`,
+        });
+      } catch {
+        signal?.throwIfAborted();
+        superResolution = {
+          applied: false,
+          backend: 'none',
+          scale: 1,
+          inputWidth: width,
+          inputHeight: height,
+          outputWidth: width,
+          outputHeight: height,
+          darkEnhanced: false,
+        };
+        steps.push({
+          id: 'super-res',
+          label: '4× 超分辨率处理',
+          status: 'warning',
+          durationMs: Date.now() - srStart,
+          detail: '超分回退至原图识别',
+        });
+      }
+    }
+    const ocrPaths = srPath ? [path, srPath] : [path];
+    const offsets = new Map(ocrPaths.map((p) => [p, frame.offsetSeconds]));
+    const crops = new Map(ocrPaths.map((p) => [p, crop]));
     const stageStart = Date.now();
-    const read = await coordinator.stage('region-crop', [path], {crops, explicit: true, signal});
+    // Skip feeding the already 4x-upscaled JPEG into VideoToolbox SR to avoid redundant 16x re-upscaling.
+    const read = await coordinator.stage('region-crop', ocrPaths, {
+      crops,
+      explicit: true,
+      signal,
+      selectPaths: srPath
+        ? (plugin, defaultPaths) => (plugin.ref.id === 'builtin.plate.videotoolbox-sr' ? [path] : defaultPaths)
+        : undefined,
+    });
     const stageCandidates = plateCandidates(read.results, offsets, crops, options.defaultRegionPrefix);
     const stageNames = read.attempts.map(p => p.name).join('、') || '默认本机识别';
     const stageRawCount = collectRawObservations(read.results, crops).length;
@@ -317,17 +451,22 @@ export async function recognizePlateRegion(
     const combinedGeometry = new Map([...crops, ...extra.geometry]);
     const rawObservations = collectRawObservations([...read.results, ...extra.results], combinedGeometry);
     const candidates = bind(stageCandidates.concat(extra.candidates));
+    const hasPrimarySuccess = read.available || extra.available;
+    const rawWarnings = [...read.warnings, ...extra.warnings];
+    const warnings = hasPrimarySuccess
+      ? rawWarnings.filter((warning) => !warning.includes('暂不可用'))
+      : rawWarnings;
     if (boxes.length) {
       const refineNames = extra.attempts.map(p => p.name).join('、') || (options.auxiliary ? '定向补读' : '定向超分补读');
       steps.push({
         id: 'target-refine',
         label: '超分与定向精读',
-        status: extra.candidates.length ? 'ok' : extra.warnings.length ? 'warning' : 'empty',
+        status: extra.candidates.length ? 'ok' : (extra.warnings.length && !hasPrimarySuccess) ? 'warning' : 'empty',
         durationMs: Date.now() - refineStart,
         detail: `${refineNames} · 精读 ${boxes.length} 处区域 · ${
           extra.candidates.length
             ? `新增 ${new Set(extra.candidates.map(c => c.text)).size} 个车牌`
-            : extra.warnings.length
+            : extra.warnings.length && !hasPrimarySuccess
               ? extra.warnings[0]
               : '未新增完整车牌'
         }`,
@@ -338,8 +477,9 @@ export async function recognizePlateRegion(
       ...base,
       box: crop,
       cropDimensions: { width, height },
+      superResolution,
       auxiliaryAvailable: extra.available,
-      warnings: [...read.warnings, ...extra.warnings],
+      warnings,
       candidates,
       platePlugins: [...read.attempts, ...extra.attempts],
       rawObservations,

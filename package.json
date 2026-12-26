@@ -1,6 +1,6 @@
 {
   "name": "dashcam-desk",
-  "version": "0.2.29",
+  "version": "0.2.30",
   "license": "MIT",
   "description": "Local-first dashcam footage organizer, timeline evidence reviewer, and extensible desktop workbench.",
   "author": "ccsang",

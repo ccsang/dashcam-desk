@@ -182,6 +182,51 @@ static CIImage *padTileByClamping(CGImageRef tile, NSInteger inW, NSInteger inH)
   return [[tileCI imageByClampingToExtent] imageByCroppingToRect:CGRectMake(0, 0, inW, inH)];
 }
 
+static double computeAverageLuminance(CGImageRef image) {
+  const size_t sampleSize = 32;
+  uint8_t buffer[sampleSize * sampleSize * 4];
+  memset(buffer, 0, sizeof(buffer));
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGContextRef ctx = CGBitmapContextCreate(
+      buffer,
+      sampleSize,
+      sampleSize,
+      8,
+      sampleSize * 4,
+      cs,
+      (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CGColorSpaceRelease(cs);
+  if (!ctx) return 0.5;
+  CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+  CGContextDrawImage(ctx, CGRectMake(0, 0, sampleSize, sampleSize), image);
+  CGContextRelease(ctx);
+
+  double sum = 0.0;
+  const size_t count = sampleSize * sampleSize;
+  for (size_t i = 0; i < count; i++) {
+    double r = (double)buffer[i * 4 + 0];
+    double g = (double)buffer[i * 4 + 1];
+    double b = (double)buffer[i * 4 + 2];
+    sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+  }
+  return sum / (double)count;
+}
+
+static CGImageRef createResizedCGImage(CGImageRef src, NSInteger outW, NSInteger outH, CIContext *ciContext) {
+  NSInteger srcW = (NSInteger)CGImageGetWidth(src);
+  NSInteger srcH = (NSInteger)CGImageGetHeight(src);
+  if (srcW == outW && srcH == outH) return CGImageRetain(src);
+  CIImage *srcCI = [CIImage imageWithCGImage:src];
+  double sx = (double)outW / (double)MAX(1, srcW);
+  double sy = (double)outH / (double)MAX(1, srcH);
+  CIImage *scaled = [srcCI imageByApplyingTransform:CGAffineTransformMakeScale(sx, sy)];
+  scaled = [scaled imageByCroppingToRect:CGRectMake(0, 0, outW, outH)];
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGImageRef outImg = [ciContext createCGImage:scaled fromRect:CGRectMake(0, 0, outW, outH) format:kCIFormatRGBA8 colorSpace:cs];
+  CGColorSpaceRelease(cs);
+  return outImg;
+}
+
 static CIImage *applyEnhancementFilters(CIImage *source, BOOL enhanceDark, float sharpness) {
   CIImage *current = source;
   CGRect extent = source.extent;
@@ -474,7 +519,7 @@ static CVPixelBufferRef upscaleTilePixelBufferWithHQSR(
   NSInteger origH = (NSInteger)CGImageGetHeight(tile);
   NSInteger inW = MAX(96, ((origW + 1) / 2) * 2);
   NSInteger inH = MAX(96, ((origH + 1) / 2) * 2);
-  if (inW > 480 || inH > 360) return NULL;
+  if (inW > 960 || inH > 540) return NULL;
 
   NSInteger revision = [cfgCls respondsToSelector:@selector(defaultRevision)]
       ? [(id<VTHQSRConfigProto>)cfgCls defaultRevision]
@@ -648,12 +693,190 @@ static BOOL writeCIImageToPath(CIImage *image, CIContext *ciContext, NSString *o
   return ok;
 }
 
+static CGImageRef upscaleImageWithTiled4xLLSR(
+    CGImageRef target,
+    CIContext *ciContext,
+    Class configCls,
+    Class paramsCls,
+    Class frameCls,
+    Class procCls,
+    NSString **outBackend) {
+  NSInteger origW = (NSInteger)CGImageGetWidth(target);
+  NSInteger origH = (NSInteger)CGImageGetHeight(target);
+  if (origW < 2 || origH < 2) return NULL;
+
+  // Keep 4x output within 4K (3840x2160) by proportionally capping oversized working inputs to 960x540.
+  const NSInteger maxWorkW = 960;
+  const NSInteger maxWorkH = 540;
+  CGImageRef workImg = NULL;
+  if (origW > maxWorkW || origH > maxWorkH) {
+    double ratio = fmin((double)maxWorkW / (double)origW, (double)maxWorkH / (double)origH);
+    NSInteger w = MAX(2, ((NSInteger)floor((double)origW * ratio) / 2) * 2);
+    NSInteger h = MAX(2, ((NSInteger)floor((double)origH * ratio) / 2) * 2);
+    workImg = createResizedCGImage(target, w, h, ciContext);
+  } else {
+    workImg = CGImageRetain(target);
+  }
+  if (!workImg) return NULL;
+
+  NSInteger workW = (NSInteger)CGImageGetWidth(workImg);
+  NSInteger workH = (NSInteger)CGImageGetHeight(workImg);
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+
+  // Single-tile fast path for compact crops (<= 480x360) where native LLSR supports 4.0x directly.
+  if (workW <= 480 && workH <= 360) {
+    float llScale = 0.0f;
+    NSInteger llInW = 0, llInH = 0;
+    NSString *llErr = nil;
+    CVPixelBufferRef llPB = upscaleTilePixelBufferWithLLSR(
+        workImg, ciContext, configCls, paramsCls, frameCls, procCls,
+        @"4", &llScale, &llInW, &llInH, &llErr);
+    CGImageRelease(workImg);
+    if (!llPB || llScale < 3.9f) {
+      if (llPB) CVPixelBufferRelease(llPB);
+      CGColorSpaceRelease(cs);
+      return NULL;
+    }
+    NSInteger outW = MIN((NSInteger)CVPixelBufferGetWidth(llPB), workW * 4);
+    NSInteger outH = MIN((NSInteger)CVPixelBufferGetHeight(llPB), workH * 4);
+    CIImage *srCI = [[CIImage imageWithCVPixelBuffer:llPB] imageByCroppingToRect:CGRectMake(0, 0, outW, outH)];
+    CGImageRef snap = [ciContext createCGImage:srCI fromRect:srCI.extent format:kCIFormatRGBA8 colorSpace:cs];
+    CGColorSpaceRelease(cs);
+    CVPixelBufferRelease(llPB);
+    if (snap && outBackend) *outBackend = @"videotoolbox-ll-sr";
+    return snap;
+  }
+
+  // Overlapping tiled 4x LLSR (480x360 tiles, 32px overlap) stitched along overlap midlines.
+  const NSInteger maxTileW = 480;
+  const NSInteger maxTileH = 360;
+  const NSInteger overlap = 32;
+  NSInteger cols = (workW <= maxTileW) ? 1 : MAX(2, (NSInteger)ceil((double)(workW - overlap) / (double)(maxTileW - overlap)));
+  NSInteger rows = (workH <= maxTileH) ? 1 : MAX(2, (NSInteger)ceil((double)(workH - overlap) / (double)(maxTileH - overlap)));
+
+  NSInteger *tx = (NSInteger *)calloc((size_t)cols, sizeof(NSInteger));
+  NSInteger *tw = (NSInteger *)calloc((size_t)cols, sizeof(NSInteger));
+  NSInteger *ty = (NSInteger *)calloc((size_t)rows, sizeof(NSInteger));
+  NSInteger *th = (NSInteger *)calloc((size_t)rows, sizeof(NSInteger));
+  if (!tx || !tw || !ty || !th) {
+    free(tx); free(tw); free(ty); free(th);
+    CGImageRelease(workImg);
+    CGColorSpaceRelease(cs);
+    return NULL;
+  }
+
+  for (NSInteger c = 0; c < cols; c++) {
+    if (cols == 1) {
+      tx[c] = 0;
+      tw[c] = workW;
+    } else {
+      tx[c] = (c == cols - 1)
+          ? MAX(0, workW - maxTileW)
+          : (NSInteger)llround((double)c * (double)(workW - maxTileW) / (double)(cols - 1));
+      tw[c] = MIN(maxTileW, workW - tx[c]);
+    }
+  }
+  for (NSInteger r = 0; r < rows; r++) {
+    if (rows == 1) {
+      ty[r] = 0;
+      th[r] = workH;
+    } else {
+      ty[r] = (r == rows - 1)
+          ? MAX(0, workH - maxTileH)
+          : (NSInteger)llround((double)r * (double)(workH - maxTileH) / (double)(rows - 1));
+      th[r] = MIN(maxTileH, workH - ty[r]);
+    }
+  }
+
+  NSInteger canvasW = workW * 4;
+  NSInteger canvasH = workH * 4;
+  CGContextRef canvas = CGBitmapContextCreate(
+      NULL,
+      (size_t)canvasW,
+      (size_t)canvasH,
+      8,
+      (size_t)canvasW * 4,
+      cs,
+      (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  if (!canvas) {
+    free(tx); free(tw); free(ty); free(th);
+    CGImageRelease(workImg);
+    CGColorSpaceRelease(cs);
+    return NULL;
+  }
+
+  BOOL allOk = YES;
+  for (NSInteger r = 0; r < rows && allOk; r++) {
+    NSInteger keepStartY = (r == 0) ? 0 : ((ty[r - 1] + th[r - 1]) + ty[r]) / 2;
+    NSInteger keepEndY = (r == rows - 1) ? workH : ((ty[r] + th[r]) + ty[r + 1]) / 2;
+    NSInteger localT = keepStartY - ty[r];
+    NSInteger localB = keepEndY - ty[r];
+    NSInteger localH = localB - localT;
+
+    for (NSInteger c = 0; c < cols && allOk; c++) {
+      @autoreleasepool {
+        NSInteger keepStartX = (c == 0) ? 0 : ((tx[c - 1] + tw[c - 1]) + tx[c]) / 2;
+        NSInteger keepEndX = (c == cols - 1) ? workW : ((tx[c] + tw[c]) + tx[c + 1]) / 2;
+        NSInteger localL = keepStartX - tx[c];
+        NSInteger localW = keepEndX - keepStartX;
+
+        // CGImageCreateWithImageInRect uses top-left origin.
+        CGImageRef tile = CGImageCreateWithImageInRect(workImg, CGRectMake(tx[c], ty[r], tw[c], th[r]));
+        if (!tile) {
+          allOk = NO;
+          break;
+        }
+        float llScale = 0.0f;
+        NSInteger llInW = 0, llInH = 0;
+        NSString *llErr = nil;
+        CVPixelBufferRef llPB = upscaleTilePixelBufferWithLLSR(
+            tile, ciContext, configCls, paramsCls, frameCls, procCls,
+            @"4", &llScale, &llInW, &llInH, &llErr);
+        CGImageRelease(tile);
+        if (!llPB || llScale < 3.9f) {
+          if (llPB) CVPixelBufferRelease(llPB);
+          allOk = NO;
+          break;
+        }
+
+        // CIImage and CGBitmapContext use bottom-left origin; padTileByClamping preserves orig content at (0,0).
+        double ciX = (double)(localL * 4);
+        double ciY = (double)((th[r] - localB) * 4);
+        double ciW = (double)(localW * 4);
+        double ciH = (double)(localH * 4);
+        CGRect cropRect = CGRectMake(ciX, ciY, ciW, ciH);
+        CIImage *tileCI = [[CIImage imageWithCVPixelBuffer:llPB] imageByCroppingToRect:cropRect];
+        CGImageRef piece = [ciContext createCGImage:tileCI fromRect:cropRect format:kCIFormatRGBA8 colorSpace:cs];
+        CVPixelBufferRelease(llPB);
+        if (!piece) {
+          allOk = NO;
+          break;
+        }
+
+        double destX = (double)(keepStartX * 4);
+        double destY = (double)((workH - keepEndY) * 4);
+        CGContextDrawImage(canvas, CGRectMake(destX, destY, ciW, ciH), piece);
+        CGImageRelease(piece);
+      }
+    }
+  }
+
+  CGImageRef stitched = allOk ? CGBitmapContextCreateImage(canvas) : NULL;
+  CGContextRelease(canvas);
+  free(tx); free(tw); free(ty); free(th);
+  CGImageRelease(workImg);
+  CGColorSpaceRelease(cs);
+  if (stitched && outBackend) *outBackend = @"videotoolbox-ll-sr";
+  return stitched;
+}
+
 static int runUpscaleImageMode(
     NSString *inputPath,
     NSString *outputPath,
     NSString *cropSpec,
-    BOOL enhanceDark,
+    NSString *darkMode,
     NSString *quality,
+    NSString *preferredScale,
     BOOL llSupported,
     Class configCls,
     Class paramsCls,
@@ -700,49 +923,76 @@ static int runUpscaleImageMode(
 
   NSInteger origW = (NSInteger)CGImageGetWidth(target);
   NSInteger origH = (NSInteger)CGImageGetHeight(target);
+  double luminance = computeAverageLuminance(target);
+  BOOL enhanceDark = [darkMode isEqualToString:@"1"]
+      ? YES
+      : ([darkMode isEqualToString:@"0"] ? NO : (luminance < 0.24));
   CIContext *ciContext = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @NO}];
 
   NSString *backend = @"coreimage-lanczos";
-  float scale = 2.0f;
+  double scale = 4.0;
   CIImage *resultCI = nil;
 
-  // For oversized crops (> 1280x720), cap processing size cleanly before Lanczos enhancement.
   BOOL wantHQ = [quality isEqualToString:@"hq"];
-  if (wantHQ && origW <= 480 && origH <= 360) {
+  BOOL want2x = [preferredScale isEqualToString:@"2"];
+  BOOL want15x = [preferredScale isEqualToString:@"1.5"];
+  double requestedScale = want2x ? 2.0 : (want15x ? 1.5 : 4.0);
+
+  // HQ 4x path now supports up to 960x540 -> 3840x2160 directly.
+  if (wantHQ && !want2x && !want15x && origW <= 960 && origH <= 540) {
     NSInteger hqInW = 0, hqInH = 0;
     NSString *hqErr = nil;
     CVPixelBufferRef hqPB = upscaleTilePixelBufferWithHQSR(target, ciContext, &hqInW, &hqInH, &hqErr);
     if (hqPB) {
       backend = @"videotoolbox-hq-sr";
-      scale = 4.0f;
-      NSInteger outW = MIN((NSInteger)CVPixelBufferGetWidth(hqPB), (NSInteger)llround((double)origW * 4.0));
-      NSInteger outH = MIN((NSInteger)CVPixelBufferGetHeight(hqPB), (NSInteger)llround((double)origH * 4.0));
+      NSInteger outW = MIN((NSInteger)CVPixelBufferGetWidth(hqPB), origW * 4);
+      NSInteger outH = MIN((NSInteger)CVPixelBufferGetHeight(hqPB), origH * 4);
       CIImage *srCI = [[CIImage imageWithCVPixelBuffer:hqPB] imageByCroppingToRect:CGRectMake(0, 0, outW, outH)];
-      resultCI = applyEnhancementFilters(srCI, enhanceDark, enhanceDark ? 0.50f : 0.30f);
+      CIImage *filtered = applyEnhancementFilters(srCI, enhanceDark, enhanceDark ? 0.50f : 0.30f);
       // Retain backing via CGImage render before releasing CVPixelBuffer.
       CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-      CGImageRef snap = [ciContext createCGImage:resultCI fromRect:resultCI.extent format:kCIFormatRGBA8 colorSpace:cs];
+      CGImageRef snap = [ciContext createCGImage:filtered fromRect:filtered.extent format:kCIFormatRGBA8 colorSpace:cs];
       CGColorSpaceRelease(cs);
       CVPixelBufferRelease(hqPB);
       if (snap) {
         resultCI = [CIImage imageWithCGImage:snap];
+        scale = (double)outW / (double)MAX(1, origW);
         CGImageRelease(snap);
-      } else {
-        resultCI = nil;
       }
     }
   }
 
-  if (!resultCI && llSupported && origW <= 1280 && origH <= 720) {
+  // Primary tiled 4x Low-Latency SR path (covers <= 960x540 at true 4x, capped at 3840x2160 above).
+  if (!resultCI && llSupported && !want2x && !want15x) {
+    NSString *tiledBackend = nil;
+    CGImageRef tiledCG = upscaleImageWithTiled4xLLSR(
+        target, ciContext, configCls, paramsCls, frameCls, procCls, &tiledBackend);
+    if (tiledCG) {
+      backend = tiledBackend ?: @"videotoolbox-ll-sr";
+      CIImage *srCI = [CIImage imageWithCGImage:tiledCG];
+      CIImage *filtered = applyEnhancementFilters(srCI, enhanceDark, enhanceDark ? 0.50f : 0.30f);
+      CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+      CGImageRef snap = [ciContext createCGImage:filtered fromRect:filtered.extent format:kCIFormatRGBA8 colorSpace:cs];
+      CGColorSpaceRelease(cs);
+      CGImageRelease(tiledCG);
+      if (snap) {
+        resultCI = [CIImage imageWithCGImage:snap];
+        scale = (double)CGImageGetWidth(snap) / (double)MAX(1, origW);
+        CGImageRelease(snap);
+      }
+    }
+  }
+
+  // Explicit 2x / 1.5x LLSR path.
+  if (!resultCI && llSupported && (want2x || want15x) && origW <= 1280 && origH <= 720) {
     float llScale = 0.0f;
     NSInteger llInW = 0, llInH = 0;
     NSString *llErr = nil;
     CVPixelBufferRef llPB = upscaleTilePixelBufferWithLLSR(
         target, ciContext, configCls, paramsCls, frameCls, procCls,
-        @"auto", &llScale, &llInW, &llInH, &llErr);
+        preferredScale, &llScale, &llInW, &llInH, &llErr);
     if (llPB) {
       backend = @"videotoolbox-ll-sr";
-      scale = llScale;
       NSInteger outW = MIN((NSInteger)CVPixelBufferGetWidth(llPB), (NSInteger)llround((double)origW * (double)llScale));
       NSInteger outH = MIN((NSInteger)CVPixelBufferGetHeight(llPB), (NSInteger)llround((double)origH * (double)llScale));
       CIImage *srCI = [[CIImage imageWithCVPixelBuffer:llPB] imageByCroppingToRect:CGRectMake(0, 0, outW, outH)];
@@ -753,6 +1003,7 @@ static int runUpscaleImageMode(
       CVPixelBufferRelease(llPB);
       if (snap) {
         resultCI = [CIImage imageWithCGImage:snap];
+        scale = (double)outW / (double)MAX(1, origW);
         CGImageRelease(snap);
       }
     }
@@ -760,9 +1011,10 @@ static int runUpscaleImageMode(
 
   if (!resultCI) {
     backend = @"coreimage-lanczos";
-    scale = (origW <= 480 && origH <= 360) ? 2.0f : (origW <= 960 ? 1.5f : 1.0f);
+    double maxScaleBy4K = fmin(3840.0 / (double)MAX(1, origW), 2160.0 / (double)MAX(1, origH));
+    scale = fmax(1.0, fmin(requestedScale, maxScaleBy4K));
     CIImage *srcCI = [CIImage imageWithCGImage:target];
-    if (scale > 1.01f) {
+    if (scale > 1.01) {
       CIFilter *lanczos = [CIFilter filterWithName:@"CILanczosScaleTransform"];
       if (lanczos) {
         [lanczos setValue:srcCI forKey:kCIInputImageKey];
@@ -771,24 +1023,28 @@ static int runUpscaleImageMode(
         if (lanczos.outputImage) srcCI = lanczos.outputImage;
       }
     }
-    NSInteger outW = MAX(2, (NSInteger)llround((double)origW * (double)scale));
-    NSInteger outH = MAX(2, (NSInteger)llround((double)origH * (double)scale));
+    NSInteger outW = MAX(2, (NSInteger)llround((double)origW * scale));
+    NSInteger outH = MAX(2, (NSInteger)llround((double)origH * scale));
     resultCI = applyEnhancementFilters([srcCI imageByCroppingToRect:CGRectMake(0, 0, outW, outH)], enhanceDark, enhanceDark ? 0.55f : 0.35f);
   }
 
   CGImageRelease(target);
   NSInteger finalW = MAX(1, (NSInteger)llround(resultCI.extent.size.width));
   NSInteger finalH = MAX(1, (NSInteger)llround(resultCI.extent.size.height));
+  double roundedScale = round(((double)finalW / (double)MAX(1, origW)) * 100.0) / 100.0;
+  double roundedLum = round(luminance * 1000.0) / 1000.0;
   BOOL wrote = writeCIImageToPath(resultCI, ciContext, outputPath);
 
   NSDictionary *payload = @{
     @"ok": @(wrote),
     @"backend": backend,
-    @"scale": @(scale),
+    @"scale": @(roundedScale),
     @"inputWidth": @(origW),
     @"inputHeight": @(origH),
     @"outputWidth": @(finalW),
     @"outputHeight": @(finalH),
+    @"darkEnhanced": @(enhanceDark),
+    @"luminance": @(roundedLum),
   };
   NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingWithoutEscapingSlashes error:nil];
   if (json) [[NSFileHandle fileHandleWithStandardOutput] writeData:json];
@@ -813,32 +1069,40 @@ static NSDictionary *processImagePath(
   NSMutableArray<NSDictionary *> *allObs = [NSMutableArray array];
   NSString *lastError = nil;
 
+  BOOL prefer4xTiled = [preferredScale isEqualToString:@"4"] ||
+      ([preferredScale isEqualToString:@"auto"] && fullW <= 960 && fullH <= 540);
+  NSString *effectiveScale = prefer4xTiled ? @"4" : preferredScale;
+
   // Determine whether the whole image fits directly in Low-Latency SR (4x <= 480x360, 2x <= 960x720, 1.5x <= 1280x720)
   NSInteger paddedW = MAX(96, ((fullW + 1) / 2) * 2);
   NSInteger paddedH = MAX(96, ((fullH + 1) / 2) * 2);
-  BOOL directFits = pickScaleFactor(configCls, paddedW, paddedH, preferredScale) > 0.0f;
+  BOOL directFits = prefer4xTiled
+      ? (paddedW <= 480 && paddedH <= 360)
+      : (pickScaleFactor(configCls, paddedW, paddedH, effectiveScale) > 0.0f);
 
   if (directFits) {
     NSArray<NSDictionary *> *obs = processTileWithSR(
-        full, ciContext, configCls, paramsCls, frameCls, procCls, preferredScale, YES,
+        full, ciContext, configCls, paramsCls, frameCls, procCls, effectiveScale, YES,
         0.0, 0.0, 1.0, 1.0, &lastError);
     mergeObservations(allObs, obs);
   } else {
-    // Tile large frames into <= 960x720 overlapping blocks so Low-Latency SR stays within hardware limits.
-    const NSInteger maxTileW = 960;
-    const NSInteger maxTileH = 720;
-    const NSInteger overlap = 64;
-    NSInteger cols = MAX(1, (NSInteger)ceil((double)(fullW - overlap) / (double)(maxTileW - overlap)));
-    NSInteger rows = MAX(1, (NSInteger)ceil((double)(fullH - overlap) / (double)(maxTileH - overlap)));
-    NSInteger stepX = cols > 1 ? (fullW - maxTileW) / (cols - 1) : 0;
-    NSInteger stepY = rows > 1 ? (fullH - maxTileH) / (rows - 1) : 0;
+    // Use 480x360 overlapping tiles for 4x OCR so crops > 480x360 still receive native 4x LLSR.
+    const NSInteger maxTileW = prefer4xTiled ? 480 : 960;
+    const NSInteger maxTileH = prefer4xTiled ? 360 : 720;
+    const NSInteger overlap = prefer4xTiled ? 48 : 64;
+    NSInteger cols = (fullW <= maxTileW) ? 1 : MAX(2, (NSInteger)ceil((double)(fullW - overlap) / (double)(maxTileW - overlap)));
+    NSInteger rows = (fullH <= maxTileH) ? 1 : MAX(2, (NSInteger)ceil((double)(fullH - overlap) / (double)(maxTileH - overlap)));
 
     for (NSInteger r = 0; r < rows; r++) {
-      NSInteger ty = (r == rows - 1) ? MAX(0, fullH - maxTileH) : MIN(fullH - maxTileH, r * stepY);
+      NSInteger ty = (rows == 1) ? 0 : (r == rows - 1)
+          ? MAX(0, fullH - maxTileH)
+          : (NSInteger)llround((double)r * (double)(fullH - maxTileH) / (double)(rows - 1));
       NSInteger th = MIN(maxTileH, fullH - ty);
       for (NSInteger c = 0; c < cols; c++) {
         @autoreleasepool {
-          NSInteger tx = (c == cols - 1) ? MAX(0, fullW - maxTileW) : MIN(fullW - maxTileW, c * stepX);
+          NSInteger tx = (cols == 1) ? 0 : (c == cols - 1)
+              ? MAX(0, fullW - maxTileW)
+              : (NSInteger)llround((double)c * (double)(fullW - maxTileW) / (double)(cols - 1));
           NSInteger tw = MIN(maxTileW, fullW - tx);
           // CGImageCreateWithImageInRect uses top-left origin
           CGImageRef tile = CGImageCreateWithImageInRect(full, CGRectMake(tx, ty, tw, th));
@@ -852,7 +1116,7 @@ static NSDictionary *processImagePath(
 
           NSString *tileErr = nil;
           NSArray<NSDictionary *> *obs = processTileWithSR(
-              tile, ciContext, configCls, paramsCls, frameCls, procCls, preferredScale, NO,
+              tile, ciContext, configCls, paramsCls, frameCls, procCls, effectiveScale, NO,
               tileOriginX, tileOriginY, tileNormW, tileNormH, &tileErr);
           mergeObservations(allObs, obs);
           if (tileErr && !lastError) lastError = tileErr;
@@ -876,10 +1140,11 @@ int main(int argc, const char * argv[]) {
 
     BOOL checkOnly = NO;
     NSString *preferredScale = @"auto";
+    BOOL scaleExplicit = NO;
     NSString *upscaleInput = nil;
     NSString *upscaleOutput = nil;
     NSString *cropSpec = nil;
-    BOOL enhanceDark = NO;
+    NSString *darkMode = @"auto";
     NSString *quality = @"fast";
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
 
@@ -889,6 +1154,7 @@ int main(int argc, const char * argv[]) {
         checkOnly = YES;
       } else if ([arg isEqualToString:@"--scale"] && i + 1 < argc) {
         preferredScale = [NSString stringWithUTF8String:argv[++i]];
+        scaleExplicit = YES;
       } else if ([arg isEqualToString:@"--upscale-image"] && i + 1 < argc) {
         upscaleInput = [NSString stringWithUTF8String:argv[++i]];
       } else if ([arg isEqualToString:@"--output"] && i + 1 < argc) {
@@ -896,7 +1162,8 @@ int main(int argc, const char * argv[]) {
       } else if ([arg isEqualToString:@"--crop"] && i + 1 < argc) {
         cropSpec = [NSString stringWithUTF8String:argv[++i]];
       } else if ([arg isEqualToString:@"--dark"] && i + 1 < argc) {
-        enhanceDark = [[NSString stringWithUTF8String:argv[++i]] isEqualToString:@"1"];
+        NSString *rawDark = [NSString stringWithUTF8String:argv[++i]];
+        darkMode = ([rawDark isEqualToString:@"1"] || [rawDark isEqualToString:@"0"]) ? rawDark : @"auto";
       } else if ([arg isEqualToString:@"--quality"] && i + 1 < argc) {
         quality = [NSString stringWithUTF8String:argv[++i]];
       } else {
@@ -934,8 +1201,9 @@ int main(int argc, const char * argv[]) {
     }
 
     if (upscaleInput != nil) {
+      NSString *upscaleScale = scaleExplicit ? preferredScale : @"4";
       return runUpscaleImageMode(
-          upscaleInput, upscaleOutput, cropSpec, enhanceDark, quality,
+          upscaleInput, upscaleOutput, cropSpec, darkMode, quality, upscaleScale,
           available, configCls, paramsCls, frameCls, procCls);
     }
 
