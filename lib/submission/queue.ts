@@ -1579,12 +1579,13 @@ export class SubmissionQueue {
             });
             continue;
           }
+          const definitelyNotSent = error instanceof SubmissionError && error.notSent === true;
           const state =
             kind === 'expired'
               ? 'expired'
               : kind === 'auth'
               ? 'auth_required'
-              : kind === 'uncertain' || job.state === 'submitting'
+              : kind === 'uncertain' || (job.state === 'submitting' && !definitelyNotSent)
                 ? 'uncertain'
                 : 'failed';
           this.update(job, {

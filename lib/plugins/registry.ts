@@ -233,6 +233,7 @@ export class PluginRegistry {
       throw new SubmissionError(
         'failed',
         typeof response.json.message === 'string' ? response.json.message : '授权已失效或被管理员吊销。',
+        { notSent: true },
       );
     }
     if (response.status >= 200 && response.status < 300 && typeof response.json.token === 'string' && response.json.token.trim()) {

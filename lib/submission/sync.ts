@@ -472,13 +472,25 @@ async function queryReportListPage(
   status: ReportListFilter,
   expectedTotal: number | undefined,
 ) {
-  const result = object(
-    await client.post('report/pageQueryList', {
-      current_page: page,
-      page_size: PAGE_SIZE,
-      filter_map: { status_eq: status, id_card_eq: client.session.id_card },
-    }),
-  );
+  let result: Record<string, unknown>;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      result = object(
+        await client.post('report/pageQueryList', {
+          current_page: page,
+          page_size: PAGE_SIZE,
+          filter_map: { status_eq: status, id_card_eq: client.session.id_card },
+        }),
+      );
+      break;
+    } catch (error) {
+      if (attempt < 3 && error instanceof SubmissionError && error.kind === 'transient') {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        continue;
+      }
+      throw error;
+    }
+  }
   if (
     !Array.isArray(result.rows) ||
     !Number.isSafeInteger(result.total) ||

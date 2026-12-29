@@ -115,9 +115,11 @@ export interface SubmissionSession {
 }
 export class SubmissionError extends Error {
   readonly kind: 'auth' | 'failed' | 'uncertain' | 'transient' | 'expired';
-  constructor(kind: SubmissionError['kind'], message: string) {
+  readonly notSent?: boolean;
+  constructor(kind: SubmissionError['kind'], message: string, options?: { notSent?: boolean }) {
     super(message);
     this.kind = kind;
+    if (options?.notSent === true) this.notSent = true;
   }
 }
 export class AmbiguousReportError extends SubmissionError {

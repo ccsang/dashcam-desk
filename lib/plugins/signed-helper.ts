@@ -67,7 +67,7 @@ interface HelperResponse {
   refreshedToken?: string;
   record?: LocalTokenReadResult;
   removed?: number;
-  error?: { kind?: string; message?: string };
+  error?: { kind?: string; message?: string; notSent?: boolean };
 }
 
 export function invokeHelper(
@@ -177,11 +177,19 @@ export function invokeHelper(
   });
 }
 
+const LOCAL_PREFLIGHT_ERROR_RE =
+  /^(?:授权票据|未激活授权码|授权已失效|该激活码|当前设备|缺少 post 请求参数|缺少 upload 请求参数|请求格式无效|不支持的插件操作)/u;
+
+function isLocalPreflightHelperError(message: string, explicitNotSent?: boolean): boolean {
+  return explicitNotSent === true || LOCAL_PREFLIGHT_ERROR_RE.test(message);
+}
+
 function unwrapHelperError(res: HelperResponse): never {
   const kind = res.error?.kind;
   const message = res.error?.message || '插件执行失败。';
+  const notSent = isLocalPreflightHelperError(message, res.error?.notSent);
   if (kind === 'auth' || kind === 'expired' || kind === 'transient' || kind === 'uncertain' || kind === 'failed') {
-    throw new SubmissionError(kind, message);
+    throw new SubmissionError(kind, message, notSent ? { notSent: true } : undefined);
   }
   throw new Error(message);
 }
@@ -317,29 +325,37 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
               if (body instanceof FormData) {
                 throw new SubmissionError('failed', '原生提交插件请通过 upload 能力上传二进制分片。');
               }
-              const auth = await resolveAuthInput(false);
-              const res = await invokeHelper(
-                binaryPath,
-                {
-                  action: 'post',
-                  ...auth.input,
-                  post: {
-                    path,
-                    session,
-                    ...(options.mockTransportOrigin ? { origin: options.mockTransportOrigin } : {}),
-                    body,
-                    upload,
-                    ...(deadline !== undefined ? { deadlineMs: deadline } : {}),
+              const maxAttempts = path === 'report/submit' ? 1 : 3;
+              for (let attempt = 1; ; attempt++) {
+                const auth = await resolveAuthInput(false);
+                const res = await invokeHelper(
+                  binaryPath,
+                  {
+                    action: 'post',
+                    ...auth.input,
+                    post: {
+                      path,
+                      session,
+                      ...(options.mockTransportOrigin ? { origin: options.mockTransportOrigin } : {}),
+                      body,
+                      upload,
+                      ...(deadline !== undefined ? { deadlineMs: deadline } : {}),
+                    },
                   },
-                },
-                undefined,
-                undefined,
-                options.testCaFile,
-              );
-              persistRefreshedToken(res);
-              recordVerifyOutcome(auth, Boolean(res.ok), res.refreshedToken);
-              if (!res.ok) unwrapHelperError(res);
-              return res.data;
+                  undefined,
+                  undefined,
+                  options.testCaFile,
+                );
+                persistRefreshedToken(res);
+                recordVerifyOutcome(auth, Boolean(res.ok), res.refreshedToken);
+                if (res.ok) return res.data;
+                const canRetry =
+                  attempt < maxAttempts &&
+                  res.error?.kind === 'transient' &&
+                  (deadline === undefined || deadline - Date.now() > 2_000);
+                if (!canRetry) unwrapHelperError(res);
+                await new Promise<void>((resolve) => setTimeout(resolve, 250));
+              }
             },
           };
         },
