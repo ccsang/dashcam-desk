@@ -149,6 +149,7 @@ export interface PluginPackagePreview extends PluginRef {
 }
 export interface PluginLicenseSummary {
   activated: boolean;
+  tokenExpired?: boolean;
   expiresAt?: string;
   licenseExpiresAt?: string;
   codePrefix?: string;

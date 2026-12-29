@@ -10,7 +10,7 @@ import { isDeniedAddress } from './host-transport.ts';
 import { compareVersions, currentBinaryPlatformKey, permissions, publicHttpsOrigin, supportsPlatform, validateManifest } from './manifest.ts';
 import { packageHash, readPackageFiles, safePackageName } from './package-files.ts';
 import type { PluginRegistry } from './registry.ts';
-import { canonicalCatalogPayload, canonicalPackagePayload, DEFAULT_TRUSTED_PUBLISHERS, verifyEd25519Payload } from './signature.ts';
+import { canonicalCatalogPayload, canonicalPackagePayload, DEFAULT_TRUSTED_PUBLISHERS, parseLicenseTokenPayload, verifyEd25519Payload } from './signature.ts';
 import type { PluginSourceRecord } from './store.ts';
 import { writePrivateJson } from '../storage/secure-file.ts';
 import { isDesktopTest } from '../runtime/desktop-test.ts';
@@ -645,7 +645,9 @@ export class PluginCatalogService {
     if (status === 401 || status === 403) {
       this.registry.clearLicenseRecord(input.pluginId);
       await this.registry.reconcile();
-      throw new Error(typeof json.message === 'string' ? json.message : '授权已失效或被管理员吊销。');
+      const err = new Error(typeof json.message === 'string' ? json.message : '授权已失效或被管理员吊销。') as Error & { statusCode?: number };
+      err.statusCode = status;
+      throw err;
     }
     if (status < 200 || status >= 300 || typeof json.token !== 'string') {
       throw new Error(typeof json.message === 'string' ? json.message : '无法核验授权状态。');
@@ -685,9 +687,25 @@ export class PluginCatalogService {
       throw new Error('该插件版本已被目录撤销，禁止安装。');
     }
     const requiresLicense = (entry.access ?? (pkg as {access?: PluginAccessKind}).access) === 'licensed';
-    const licenseToken = requiresLicense ? this.registry.readLicenseToken(pluginId) : undefined;
+    let licenseToken = requiresLicense ? this.registry.readLicenseToken(pluginId) : undefined;
     if (requiresLicense && !licenseToken) {
       throw new Error('该受控插件需要输入有效的授权激活码，激活后才能下载安装。');
+    }
+    if (requiresLicense && licenseToken) {
+      const payload = parseLicenseTokenPayload(licenseToken);
+      const expMs = payload ? Date.parse(payload.exp) : NaN;
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        try {
+          await this.verifyLicense({ sourceId, pluginId });
+          licenseToken = this.registry.readLicenseToken(pluginId);
+        } catch (err) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if (statusCode === 401 || statusCode === 403) {
+            throw err;
+          }
+          // Transient network failure: keep the original signed token and let the download attempt proceed.
+        }
+      }
     }
     const sourceOrigin = this.validateSourceUrl(source.url).origin;
     const archiveOrigin = this.validateSourceUrl(entry.archiveUrl).origin;

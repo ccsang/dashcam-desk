@@ -1,17 +1,21 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { request as httpsRequest } from 'node:https';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { CasePlugins, DesktopExtensionPoint, DesktopPluginManifest, HostTransport, PluginConfig, PluginDefinition, PluginLicenseSummary, PluginListItem, PluginPackagePreview } from './contracts.ts';
-import { compareVersions, compatibleConfig, configFingerprint, currentBinaryPlatformKey, supportsPlatform, validateConfig, validateManifest } from './manifest.ts';
+import { isDeniedAddress } from './host-transport.ts';
+import { compareVersions, compatibleConfig, configFingerprint, currentBinaryPlatformKey, publicHttpsOrigin, supportsPlatform, validateConfig, validateManifest } from './manifest.ts';
 import { packageHash, readPackageFiles, safePackageName, type PackageFiles } from './package-files.ts';
 import { PluginReconciler, type PluginSnapshot } from './reconciler.ts';
 import { sandboxDefinition } from './sandbox.ts';
 import { PluginSecretStore, validateSecrets } from './secret-store.ts';
 import { signedHelperDefinition } from './signed-helper.ts';
-import { canonicalPackagePayload, DEFAULT_TRUSTED_PUBLISHERS, OFFICIAL_SIGNED_KEY_IDS, verifyEd25519Payload } from './signature.ts';
+import { canonicalPackagePayload, DEFAULT_TRUSTED_PUBLISHERS, OFFICIAL_SIGNED_KEY_IDS, parseLicenseTokenPayload, verifyEd25519Payload } from './signature.ts';
 import { packagePreview, PluginStore, type Installation, type PluginState } from './store.ts';
-import { assertDesktopTestPath } from '../runtime/desktop-test.ts';
+import { assertDesktopTestPath, isDesktopTest } from '../runtime/desktop-test.ts';
+import { SubmissionError } from '../submission/types.ts';
 
 export interface RegistryOptions {
   profile: string;
@@ -101,32 +105,149 @@ export class PluginRegistry {
   licenseMeta(pluginId: string): PluginLicenseSummary | undefined {
     const token = this.readLicenseToken(pluginId);
     const rawMeta = this.secrets.get(`__license:${pluginId}`, 'meta');
-    let parsed: Omit<PluginLicenseSummary, 'activated'> = {};
+    let parsed: Partial<PluginLicenseSummary> = {};
     if (rawMeta) {
       try {
-        parsed = JSON.parse(rawMeta) as Omit<PluginLicenseSummary, 'activated'>;
+        parsed = JSON.parse(rawMeta) as Partial<PluginLicenseSummary>;
       } catch { /* Ignore corrupt non-secret metadata. */ }
     }
     if (!token && !rawMeta) return undefined;
-    const expMs = parsed.expiresAt ? Date.parse(parsed.expiresAt) : NaN;
-    const activated = Boolean(token) && (!Number.isFinite(expMs) || expMs > Date.now());
+    const { activated: _ignoredActivated, tokenExpired: _ignoredTokenExpired, ...metaFields } = parsed;
+    const tokenExp = parseLicenseTokenPayload(token)?.exp;
+    const effectiveExpiresAt = tokenExp ?? metaFields.expiresAt;
+    const licenseExpMs = metaFields.licenseExpiresAt ? Date.parse(metaFields.licenseExpiresAt) : NaN;
+    const licenseValid = !Number.isFinite(licenseExpMs) || licenseExpMs > Date.now();
+    const tokenExpMs = effectiveExpiresAt ? Date.parse(effectiveExpiresAt) : NaN;
+    const tokenExpired = Boolean(token) && Number.isFinite(tokenExpMs) && tokenExpMs <= Date.now();
+    const activated = Boolean(token) && licenseValid;
     return {
+      ...metaFields,
+      ...(effectiveExpiresAt ? { expiresAt: effectiveExpiresAt } : {}),
       activated,
-      ...parsed,
+      ...(activated && tokenExpired ? { tokenExpired: true } : {}),
     };
   }
   saveLicenseRecord(
     pluginId: string,
     record: { token: string; expiresAt?: string; licenseExpiresAt?: string; codePrefix?: string; sourceId?: string; maxDevices?: number },
   ) {
-    const { token, ...meta } = record;
+    const tokenExp = parseLicenseTokenPayload(record.token)?.exp;
+    const meta: Omit<PluginLicenseSummary, 'activated' | 'tokenExpired'> = {
+      ...((tokenExp ?? record.expiresAt) ? { expiresAt: tokenExp ?? record.expiresAt } : {}),
+      ...(record.licenseExpiresAt ? { licenseExpiresAt: record.licenseExpiresAt } : {}),
+      ...(record.codePrefix ? { codePrefix: record.codePrefix } : {}),
+      ...(record.sourceId ? { sourceId: record.sourceId } : {}),
+      ...(typeof record.maxDevices === 'number' ? { maxDevices: record.maxDevices } : {}),
+    };
     this.secrets.save(`__license:${pluginId}`, {
-      token,
+      token: record.token,
       meta: JSON.stringify(meta),
     });
   }
   clearLicenseRecord(pluginId: string) {
     this.secrets.save(`__license:${pluginId}`, { token: '', meta: '' });
+  }
+  private async refreshInstallationLicenseToken(installation: Installation): Promise<string | undefined> {
+    const pluginId = installation.manifest.id;
+    const token = this.readLicenseToken(pluginId);
+    const verifyUrl = this.verifyUrlForInstallation(installation);
+    if (!token || !verifyUrl) return undefined;
+    let target: URL;
+    try {
+      target = new URL(verifyUrl);
+    } catch {
+      return undefined;
+    }
+    if (target.username || target.password || target.hash) return undefined;
+    const isTestLoopback = Boolean(
+      this.options.allowLoopbackForTest &&
+      target.protocol === 'https:' &&
+      ['127.0.0.1', 'localhost'].includes(target.hostname),
+    );
+    if (!isTestLoopback) {
+      try {
+        publicHttpsOrigin(target.origin);
+      } catch {
+        return undefined;
+      }
+    }
+    if (isDesktopTest() && !isTestLoopback) return undefined;
+
+    let response: { status: number; json: Record<string, unknown> };
+    try {
+      const { address, family } = isTestLoopback
+        ? { address: '127.0.0.1', family: 4 as const }
+        : await lookup(target.hostname, { family: 4 });
+      if (!isTestLoopback && isDeniedAddress(address)) return undefined;
+      const encoded = Buffer.from(JSON.stringify({ pluginId, deviceHash: this.deviceHash() }), 'utf8');
+      response = await new Promise((resolve, reject) => {
+        const req = httpsRequest(target, {
+          method: 'POST',
+          family,
+          ...(this.options.testCa ? { ca: this.options.testCa } : {}),
+          lookup: (_host, _options, callback) => callback(null, address, family),
+          agent: false,
+          headers: {
+            'content-type': 'application/json',
+            'content-length': String(encoded.length),
+            accept: 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }, res => {
+          const status = res.statusCode ?? 0;
+          if (status >= 300 && status < 400) {
+            res.destroy();
+            reject(new Error('redirect denied'));
+            return;
+          }
+          let total = 0;
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => {
+            total += chunk.length;
+            if (total > 64 * 1024) {
+              res.destroy(new Error('response too large'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('error', reject);
+          res.on('end', () => {
+            try {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+              resolve({ status, json: parsed && typeof parsed === 'object' ? parsed : {} });
+            } catch {
+              reject(new Error('invalid json'));
+            }
+          });
+        });
+        req.on('error', reject);
+        req.end(encoded);
+      });
+    } catch {
+      return undefined;
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      this.clearLicenseRecord(pluginId);
+      throw new SubmissionError(
+        'failed',
+        typeof response.json.message === 'string' ? response.json.message : '授权已失效或被管理员吊销。',
+      );
+    }
+    if (response.status >= 200 && response.status < 300 && typeof response.json.token === 'string' && response.json.token.trim()) {
+      const nextToken = response.json.token.trim();
+      const existingMeta = this.licenseMeta(pluginId);
+      this.saveLicenseRecord(pluginId, {
+        ...existingMeta,
+        token: nextToken,
+        expiresAt: typeof response.json.expiresAt === 'string' ? response.json.expiresAt : undefined,
+        licenseExpiresAt: typeof response.json.licenseExpiresAt === 'string' ? response.json.licenseExpiresAt : existingMeta?.licenseExpiresAt,
+        maxDevices: typeof response.json.maxDevices === 'number' ? response.json.maxDevices : existingMeta?.maxDevices,
+      });
+      return nextToken;
+    }
+    return undefined;
   }
   private verifyUrlForInstallation(installation: Installation): string | undefined {
     const sourceId = this.licenseMeta(installation.manifest.id)?.sourceId ?? installation.sourceRef?.split(':')[0];
@@ -247,6 +368,7 @@ export class PluginRegistry {
         const meta = this.licenseMeta(manifest.id) ?? {};
         this.saveLicenseRecord(manifest.id, { ...meta, token });
       },
+      refreshLicenseToken: () => this.refreshInstallationLicenseToken(installation),
       getDeviceHash: () => this.deviceHash(),
       getLicenseVerifyUrl: () => this.verifyUrlForInstallation(installation),
       mockTransportOrigin: this.options.mockTransportOrigin,

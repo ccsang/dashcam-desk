@@ -14,6 +14,7 @@ import { submissionDescription } from '../submission/description.ts';
 import { SubmissionError, type SubmissionJob, type SubmissionSession } from '../submission/types.ts';
 import type { MediaIndex } from '../storage/media-index.ts';
 import type { ReviewDraft } from '../review/document.ts';
+import { parseLicenseTokenPayload } from './signature.ts';
 import type {
   DesktopPluginManifest,
   LocalTokenReadResult,
@@ -42,12 +43,15 @@ export const UPLOAD_HELPER_TIMEOUT: HelperTimeoutOptions = {
 };
 
 export const DEFAULT_ONLINE_VERIFY_TTL_MS = 5 * 60_000;
+export const PRE_REFRESH_WINDOW_MS = 24 * 60 * 60_000;
+export const HELPER_VERIFY_WINDOW_MS = 72 * 60 * 60_000;
 
 export interface SignedHelperOptions {
   manifest: DesktopPluginManifest;
   binaryPath: string;
   getLicenseToken(): string | undefined;
   saveLicenseToken?(token: string): void;
+  refreshLicenseToken?(): Promise<string | undefined>;
   getDeviceHash(): string;
   getLicenseVerifyUrl?(): string | undefined;
   onlineVerifyTtlMs?: number;
@@ -192,14 +196,43 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
   const onlineVerifyTtlMs = Math.max(0, options.onlineVerifyTtlMs ?? DEFAULT_ONLINE_VERIFY_TTL_MS);
   let lastOnlineVerify: { key: string; at: number } | null = null;
 
-  const resolveAuthInput = (forceOnline = false) => {
-    const licenseToken = options.getLicenseToken() ?? '';
+  const tokenExpiryMs = (token: string): number | null => {
+    const payload = parseLicenseTokenPayload(token);
+    if (!payload) return null;
+    const expMs = Date.parse(payload.exp);
+    return Number.isFinite(expMs) ? expMs : null;
+  };
+
+  const resolveAuthInput = async (forceOnline = false) => {
+    let licenseToken = options.getLicenseToken() ?? '';
     const deviceHash = options.getDeviceHash();
     const verifyUrl = options.getLicenseVerifyUrl?.();
+    let refreshedByHost = false;
+    let expMs = tokenExpiryMs(licenseToken);
+    if (
+      expMs !== null &&
+      expMs <= Date.now() + PRE_REFRESH_WINDOW_MS &&
+      options.refreshLicenseToken
+    ) {
+      const refreshed = await options.refreshLicenseToken();
+      if (typeof refreshed === 'string' && refreshed.trim()) {
+        licenseToken = refreshed.trim();
+        expMs = tokenExpiryMs(licenseToken);
+        refreshedByHost = true;
+        if (verifyUrl) {
+          lastOnlineVerify = {
+            key: `${licenseToken}|${deviceHash}|${verifyUrl}`,
+            at: Date.now(),
+          };
+        }
+      }
+    }
     const key = verifyUrl ? `${licenseToken}|${deviceHash}|${verifyUrl}` : '';
     const now = Date.now();
+    const needsHelperVerify = expMs !== null && expMs <= now + HELPER_VERIFY_WINDOW_MS;
     const fresh =
       !forceOnline &&
+      !needsHelperVerify &&
       onlineVerifyTtlMs > 0 &&
       Boolean(key) &&
       lastOnlineVerify !== null &&
@@ -213,14 +246,21 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
         ...(includeVerifyUrl ? { licenseVerifyUrl: verifyUrl } : {}),
       },
       includeVerifyUrl,
+      refreshedByHost,
       key,
       deviceHash,
       verifyUrl,
     };
   };
 
+  const persistRefreshedToken = (res: HelperResponse) => {
+    if (typeof res.refreshedToken === 'string' && res.refreshedToken.trim() && options.saveLicenseToken) {
+      options.saveLicenseToken(res.refreshedToken.trim());
+    }
+  };
+
   const recordVerifyOutcome = (
-    auth: ReturnType<typeof resolveAuthInput>,
+    auth: Awaited<ReturnType<typeof resolveAuthInput>>,
     ok: boolean,
     refreshedToken?: string,
   ) => {
@@ -277,7 +317,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
               if (body instanceof FormData) {
                 throw new SubmissionError('failed', '原生提交插件请通过 upload 能力上传二进制分片。');
               }
-              const auth = resolveAuthInput(false);
+              const auth = await resolveAuthInput(false);
               const res = await invokeHelper(
                 binaryPath,
                 {
@@ -296,6 +336,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
                 undefined,
                 options.testCaFile,
               );
+              persistRefreshedToken(res);
               recordVerifyOutcome(auth, Boolean(res.ok), res.refreshedToken);
               if (!res.ok) unwrapHelperError(res);
               return res.data;
@@ -357,7 +398,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
             source: '1',
           };
 
-          const auth = resolveAuthInput(false);
+          const auth = await resolveAuthInput(false);
           const res = await invokeHelper(
             binaryPath,
             {
@@ -377,12 +418,13 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
             UPLOAD_HELPER_TIMEOUT,
             options.testCaFile,
           );
+          persistRefreshedToken(res);
           recordVerifyOutcome(auth, Boolean(res.ok && res.report), res.refreshedToken);
           if (!res.ok || !res.report) unwrapHelperError(res);
           return res.report;
         },
         async readLocalToken(readOptions) {
-          const auth = resolveAuthInput(false);
+          const auth = await resolveAuthInput(false);
           const res = await invokeHelper(
             binaryPath,
             {
@@ -394,11 +436,12 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
             undefined,
             options.testCaFile,
           );
+          persistRefreshedToken(res);
           if (!res.ok || !res.record) unwrapHelperError(res);
           return res.record;
         },
         async clearLocalToken(clearOptions) {
-          const auth = resolveAuthInput(false);
+          const auth = await resolveAuthInput(false);
           const res = await invokeHelper(
             binaryPath,
             {
@@ -413,6 +456,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
             undefined,
             options.testCaFile,
           );
+          persistRefreshedToken(res);
           if (!res.ok) unwrapHelperError(res);
           return { removed: Number(res.removed ?? 0) };
         },
@@ -430,7 +474,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
       };
     },
     async healthCheck() {
-      const auth = resolveAuthInput(true);
+      const auth = await resolveAuthInput(true);
       const res = await invokeHelper(
         binaryPath,
         {
@@ -441,9 +485,7 @@ export function signedHelperDefinition(options: SignedHelperOptions): PluginDefi
         undefined,
         options.testCaFile,
       );
-      if (res.refreshedToken && options.saveLicenseToken) {
-        options.saveLicenseToken(res.refreshedToken);
-      }
+      persistRefreshedToken(res);
       const healthOk = res.health ? Boolean(res.health.ok) : Boolean(res.ok);
       recordVerifyOutcome(auth, healthOk, res.refreshedToken);
       if (res.health) return res.health;

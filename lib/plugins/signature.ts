@@ -74,19 +74,14 @@ export function verifyEd25519Payload(
   }
 }
 
-export function verifyLicenseToken(
+export function parseLicenseTokenPayload(
   token: string | undefined,
-  trustedPublishers: Readonly<Record<string, string>> = DEFAULT_TRUSTED_PUBLISHERS,
-  expectedPluginId?: string,
-  expectedDeviceHash?: string,
-  nowMs = Date.now(),
 ): VerifiedLicensePayload | null {
   if (!token || typeof token !== 'string') return null;
   const parts = token.trim().split('.');
   if (parts.length !== 3 || parts[0] !== 'v1') return null;
   const payloadBytes = decodeBase64Url(parts[1]!);
-  const sigBytes = decodeBase64Url(parts[2]!);
-  if (!payloadBytes || !sigBytes || sigBytes.length !== 64) return null;
+  if (!payloadBytes) return null;
   let parsed: VerifiedLicensePayload;
   try {
     parsed = JSON.parse(payloadBytes.toString('utf8')) as VerifiedLicensePayload;
@@ -103,10 +98,31 @@ export function verifyLicenseToken(
   ) {
     return null;
   }
+  const expMs = Date.parse(parsed.exp);
+  if (!Number.isFinite(expMs)) return null;
+  return parsed;
+}
+
+export function verifyLicenseToken(
+  token: string | undefined,
+  trustedPublishers: Readonly<Record<string, string>> = DEFAULT_TRUSTED_PUBLISHERS,
+  expectedPluginId?: string,
+  expectedDeviceHash?: string,
+  nowOrOptions: number | { nowMs?: number; allowExpired?: boolean } = Date.now(),
+): VerifiedLicensePayload | null {
+  const nowMs = typeof nowOrOptions === 'number' ? nowOrOptions : (nowOrOptions?.nowMs ?? Date.now());
+  const allowExpired = typeof nowOrOptions === 'object' && Boolean(nowOrOptions?.allowExpired);
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return null;
+  const sigBytes = decodeBase64Url(parts[2]!);
+  if (!sigBytes || sigBytes.length !== 64) return null;
+  const parsed = parseLicenseTokenPayload(token);
+  if (!parsed) return null;
   if (expectedPluginId && parsed.pid !== expectedPluginId) return null;
   if (expectedDeviceHash && parsed.dev !== expectedDeviceHash) return null;
   const expMs = Date.parse(parsed.exp);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) return null;
+  if (!allowExpired && expMs <= nowMs) return null;
   const spki = Object.hasOwn(trustedPublishers, parsed.kid) ? trustedPublishers[parsed.kid] : undefined;
   if (!spki) return null;
   try {

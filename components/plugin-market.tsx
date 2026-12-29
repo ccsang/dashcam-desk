@@ -482,7 +482,9 @@ export function PluginMarket({
                   {entry.sourceKind === 'local' ? <span className="mygo-case-state">本地</span> : null}
                   {entry.sourceKind === 'registry' ? <span className="mygo-case-state">在线已验签</span> : null}
                   {entry.manifest.access === 'licensed' ? (
-                    <span className="mygo-case-state">{entry.license?.activated ? '已授权' : '待激活'}</span>
+                    <span className="mygo-case-state">
+                      {entry.license?.activated ? (entry.license.tokenExpired ? '已授权 · 待续期' : '已授权') : '待激活'}
+                    </span>
                   ) : null}
                   {entry.isDefault ? <span className="mygo-case-state">当前默认</span> : null}
                   {entry.revoked ? <span className="mygo-case-state text-destructive">已撤销</span> : null}
@@ -536,10 +538,16 @@ export function PluginMarket({
                   <PluginSettingsForm key={`${entry.contentHash}:${entry.configRevision}`} entry={entry} disabled={busy}
                     save={async change => {await mutate(`/${entry.id}/state`, 'PUT', change);}} />
                   {entry.manifest.access === 'licensed' && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>{entry.license?.activated ? `授权码 ${entry.license.codePrefix ?? '已激活'}` : '未激活授权'}</span>
+                    <span>
+                      {entry.license?.activated
+                        ? entry.license.tokenExpired
+                          ? `授权码 ${entry.license.codePrefix ?? '已激活'} · 短期票据已过期`
+                          : `授权码 ${entry.license.codePrefix ?? '已激活'}`
+                        : '未激活授权'}
+                    </span>
                     <Button type="button" size="sm" variant="outline" disabled={busy}
                       onClick={() => void mutate('/catalog/license/verify', 'POST', { pluginId: entry.id, ...(entry.license?.sourceId ? { sourceId: entry.license.sourceId } : {}) })}>
-                      核验授权
+                      {entry.license?.tokenExpired ? '续期授权' : '核验授权'}
                     </Button>
                     <Button type="button" size="sm" variant="outline" disabled={busy}
                       onClick={() => {

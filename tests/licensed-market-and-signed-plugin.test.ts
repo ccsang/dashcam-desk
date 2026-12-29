@@ -494,3 +494,285 @@ void test('resolveLicenseApplyUrl supports third-party publisher portals, legacy
   assert.equal(resolveLicenseApplyUrl('acme.bad', 'http://acme.example.com/apply', undefined), undefined);
   assert.equal(resolveLicenseApplyUrl('acme.bad', 'https://user:pass@acme.example.com/apply', undefined), undefined);
 });
+
+void test('signed helper host pre-refreshes expired short-lived token, persists refreshedToken from post, and clears revoked license', async () => {
+  const root = await tempDir('licensed-autorenew-');
+  const tls = await createLoopbackTls(root);
+  const platKey = currentBinaryPlatformKey(process.platform);
+  assert.ok(platKey, 'current platform must support binary key');
+
+  const officialKeys = generateKeyPairSync('ed25519');
+  const officialSpki = officialKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const officialKeyId = 'xxstudio-test-autorenew';
+  const pluginId = 'xxstudio.demo-autorenew';
+
+  const makeToken = (deviceHash: string, expIso: string) => {
+    const payloadObj = {
+      ver: 1,
+      lid: 'lic-auto-1',
+      pid: pluginId,
+      dev: deviceHash,
+      iat: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+      exp: expIso,
+      kid: officialKeyId,
+    };
+    const encoded = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+    const sig = sign(null, Buffer.from(`v1.${encoded}`, 'utf8'), officialKeys.privateKey).toString('base64url');
+    return `v1.${encoded}.${sig}`;
+  };
+
+  // Simulate legacy helper binary that strictly rejects expired short-lived tokens offline.
+  // Also supports returning a newer `refreshedToken` on `post` to verify host persistence.
+  const helperScript = Buffer.from(
+    [
+      '#!/bin/sh',
+      `"${process.execPath}" -e "`,
+      'let raw = \'\';',
+      'process.stdin.setEncoding(\'utf8\');',
+      'process.stdin.on(\'data\', c => raw += c);',
+      'process.stdin.on(\'end\', () => {',
+      '  const req = JSON.parse(raw);',
+      '  const parts = String(req.licenseToken || \'\').split(\'.\');',
+      '  if (parts.length !== 3) { process.stdout.write(JSON.stringify({ ok: false, error: { kind: \'failed\', message: \'invalid token\' } })); return; }',
+      '  const payload = JSON.parse(Buffer.from(parts[1], \'base64url\').toString(\'utf8\'));',
+      '  if (Date.parse(payload.exp) <= Date.now()) {',
+      '    process.stdout.write(JSON.stringify({ ok: false, error: { kind: \'failed\', message: \'授权票据已过期，请在插件市场续期或重新激活。\' } }));',
+      '    return;',
+      '  }',
+      '  if (req.action === \'post\') {',
+      '    const out = { ok: true, data: { echoedPath: req.post.path } };',
+      '    if (req.post.body && req.post.body.emitRefreshedToken) out.refreshedToken = req.post.body.emitRefreshedToken;',
+      '    process.stdout.write(JSON.stringify(out));',
+      '    return;',
+      '  }',
+      '  process.stdout.write(JSON.stringify({ ok: true, health: { ok: true, status: \'ready\', message: \'ok\' } }));',
+      '});',
+      '"',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const manifest: DesktopPluginManifest = {
+    id: pluginId,
+    name: '自动续期演示插件',
+    version: '1.0.0',
+    description: '测试短期票据自动续期',
+    hostApi: '^1.0',
+    platforms: ['darwin', 'win32'],
+    runtime: 'trusted-signed',
+    access: 'licensed',
+    publisher: { id: 'xxstudio', keyId: officialKeyId },
+    provides: ['platform.material@1', 'platform.transport@1'],
+    configSchema: emptyConfig,
+    binary: { [platKey]: 'bin/helper' },
+    materialSpec: {
+      channel: 'demo-autorenew',
+      requireReadablePlate: true,
+      maxBytes: 50_000_000,
+      maxFps: 30,
+      codecs: ['h264', 'hevc'],
+      coordinates: 'GCJ-02',
+    },
+  };
+
+  const pkg = await buildSignedZip(
+    join(root, 'autorenew.zip'),
+    manifest,
+    { 'bin/helper': helperScript },
+    { keyId: officialKeyId, privateKey: officialKeys.privateKey },
+  );
+
+  let revoked = false;
+  let verifyCalls = 0;
+  let latestIssuedExp = '';
+  const server = createHttpsServer({ key: tls.key, cert: tls.cert }, async (req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'https://127.0.0.1');
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+    const port = (server.address() as { port: number }).port;
+    const origin = `https://127.0.0.1:${port}`;
+
+    if (reqUrl.pathname === '/catalog.json') {
+      const unsignedCatalog = {
+        schemaVersion: 1,
+        catalogId: 'xxstudio-test-autorenew-catalog',
+        generatedAt: '2026-12-13T00:00:00Z',
+        expiresAt: '2099-01-01T00:00:00Z',
+        publisher: { id: 'xxstudio', keyId: officialKeyId },
+        packages: [
+          {
+            id: pluginId,
+            name: manifest.name,
+            access: 'licensed',
+            licenseUrl: `${origin}/v1/applications`,
+            latestVersion: '1.0.0',
+            versions: [
+              {
+                version: '1.0.0',
+                hostApi: '^1.0',
+                runtime: 'trusted-signed',
+                access: 'licensed',
+                licenseUrl: `${origin}/v1/applications`,
+                platforms: ['darwin', 'win32'],
+                provides: manifest.provides,
+                archiveUrl: `${origin}/packages/${pluginId}/1.0.0.zip`,
+                archiveBytes: pkg.archiveBytes.length,
+                archiveSha256: pkg.archiveSha256,
+                contentHash: pkg.contentHash,
+                permissionsSummary: {},
+                signature: pkg.signature,
+                publisher: { id: 'xxstudio', keyId: officialKeyId },
+              },
+            ],
+          },
+        ],
+      };
+      const catalogSig = sign(
+        null,
+        Buffer.from(canonicalCatalogPayload(unsignedCatalog), 'utf8'),
+        officialKeys.privateKey,
+      ).toString('base64');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ...unsignedCatalog, signature: catalogSig }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/licenses/activate' && req.method === 'POST') {
+      const parsed = JSON.parse(bodyText) as { deviceHash: string };
+      const exp = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        token: makeToken(parsed.deviceHash, exp),
+        expiresAt: exp,
+        licenseExpiresAt: '2099-01-01T00:00:00Z',
+        codePrefix: 'MYGO-****-AUTO',
+        maxDevices: 2,
+      }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/v1/licenses/verify' && req.method === 'POST') {
+      verifyCalls += 1;
+      if (revoked) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ message: '授权已被管理员吊销。' }));
+        return;
+      }
+      const parsed = JSON.parse(bodyText) as { deviceHash: string };
+      latestIssuedExp = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        token: makeToken(parsed.deviceHash, latestIssuedExp),
+        expiresAt: latestIssuedExp,
+        licenseExpiresAt: '2099-01-01T00:00:00Z',
+        maxDevices: 2,
+      }));
+      return;
+    }
+
+    if (reqUrl.pathname === `/packages/${pluginId}/1.0.0.zip`) {
+      res.writeHead(200, { 'content-type': 'application/zip' });
+      res.end(pkg.archiveBytes);
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const origin = `https://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const profile = join(root, 'profile');
+  const registry = await PluginRegistry.open({
+    profile,
+    builtins: builtinPlugins,
+    platform: process.platform,
+    trustedPublishers: { [officialKeyId]: officialSpki },
+    officialSignedKeyIds: [officialKeyId],
+    allowLoopbackForTest: true,
+    testCa: tls.ca,
+  });
+  const catalog = new PluginCatalogService(registry);
+
+  try {
+    catalog.upsertSource({
+      id: 'xxstudio-autorenew',
+      name: 'XX Studio 自动续期测试源',
+      url: `${origin}/catalog.json`,
+      trustedKeyIds: [officialKeyId],
+      enabled: true,
+    });
+    await catalog.refresh('xxstudio-autorenew');
+    await catalog.activateLicense({ sourceId: 'xxstudio-autorenew', pluginId, code: 'MYGO-AUTO-TEST-0001' });
+    const preview = await catalog.previewRemote({ sourceId: 'xxstudio-autorenew', pluginId, version: '1.0.0' });
+    await catalog.installRemote({ sourceId: 'xxstudio-autorenew', pluginId, version: '1.0.0', expectedContentHash: preview.contentHash });
+    await registry.update(pluginId, { enabled: true });
+
+    // 1. Replace stored token with an expired short-lived token (while licenseExpiresAt is still 2099).
+    const expiredExp = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    registry.saveLicenseRecord(pluginId, {
+      token: makeToken(registry.deviceHash(), expiredExp),
+      expiresAt: expiredExp,
+      licenseExpiresAt: '2099-01-01T00:00:00Z',
+      codePrefix: 'MYGO-****-AUTO',
+      sourceId: 'xxstudio-autorenew',
+      maxDevices: 2,
+    });
+    const metaBefore = registry.licenseMeta(pluginId);
+    assert.equal(metaBefore?.activated, true);
+    assert.equal(metaBefore?.tokenExpired, true);
+
+    const dummySession = {
+      token: 't', name: 'u', mobile: '1', id_card: '1', wechat_unionid: 'u',
+      wechat_openid: '', wechat_mini_openid: 'm', is_real_name: 0, queryToken: 'q',
+    };
+
+    // Host pre-refreshes expired token before invoking legacy helper binary -> succeeds transparently.
+    const postResult = await registry.use(async snapshot => {
+      const tr = snapshot.providers('platform.transport@1').find(p => p.ref.id === pluginId);
+      assert.ok(tr);
+      return tr.capability.client(dummySession).post('report/pageQueryList', { current_page: 1 });
+    });
+    assert.deepEqual(postResult, { echoedPath: 'report/pageQueryList' });
+    assert.equal(verifyCalls, 1);
+    const metaAfterRenew = registry.licenseMeta(pluginId);
+    assert.equal(metaAfterRenew?.activated, true);
+    assert.equal(metaAfterRenew?.tokenExpired, undefined);
+    assert.equal(metaAfterRenew?.expiresAt, latestIssuedExp);
+
+    // 2. When helper emits refreshedToken during post, host persists token and syncs meta.expiresAt.
+    const rotatedExp = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+    const rotatedToken = makeToken(registry.deviceHash(), rotatedExp);
+    await registry.use(async snapshot => {
+      const tr = snapshot.providers('platform.transport@1').find(p => p.ref.id === pluginId);
+      assert.ok(tr);
+      return tr.capability.client(dummySession).post('report/submit', { emitRefreshedToken: rotatedToken });
+    });
+    assert.equal(registry.readLicenseToken(pluginId), rotatedToken);
+    assert.equal(registry.licenseMeta(pluginId)?.expiresAt, rotatedExp);
+
+    // 3. When short-lived token is expired and server reports 403 revoked, post fails and clears local license.
+    revoked = true;
+    registry.saveLicenseRecord(pluginId, {
+      token: makeToken(registry.deviceHash(), expiredExp),
+      expiresAt: expiredExp,
+      licenseExpiresAt: '2099-01-01T00:00:00Z',
+      codePrefix: 'MYGO-****-AUTO',
+      sourceId: 'xxstudio-autorenew',
+      maxDevices: 2,
+    });
+    await assert.rejects(
+      registry.use(async snapshot => {
+        const tr = snapshot.providers('platform.transport@1').find(p => p.ref.id === pluginId);
+        assert.ok(tr);
+        return tr.capability.client(dummySession).post('report/pageQueryList', { current_page: 1 });
+      }),
+      /吊销/,
+    );
+    assert.equal(registry.licenseMeta(pluginId)?.activated ?? false, false);
+  } finally {
+    await registry.close();
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
