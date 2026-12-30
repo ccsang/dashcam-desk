@@ -5,6 +5,8 @@ import { cn } from '@/lib/utils';
 
 type SliderProps = SliderPrimitive.Root.Props & {
   'aria-valuetext'?: React.AriaAttributes['aria-valuetext'];
+  thumbLabels?: readonly string[];
+  thumbValueTexts?: readonly string[];
 };
 
 function Slider({
@@ -17,6 +19,8 @@ function Slider({
   'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
   'aria-valuetext': ariaValueText,
+  thumbLabels,
+  thumbValueTexts,
   ...props
 }: SliderProps) {
   const _values = Array.isArray(value)
@@ -28,6 +32,7 @@ function Slider({
         : typeof defaultValue === 'number'
           ? [defaultValue]
           : [min, max];
+  const isSingleThumb = _values.length === 1;
 
   return (
     <SliderPrimitive.Root
@@ -38,6 +43,9 @@ function Slider({
       min={min}
       max={max}
       thumbAlignment="edge"
+      aria-label={!isSingleThumb ? ariaLabel : undefined}
+      aria-labelledby={!isSingleThumb ? ariaLabelledBy : undefined}
+      aria-describedby={!isSingleThumb ? ariaDescribedBy : undefined}
       {...props}
     >
       <SliderPrimitive.Control className="data-vertical:min-h-40 relative flex w-full touch-none items-center select-none data-disabled:opacity-50 data-vertical:h-full data-vertical:w-auto data-vertical:flex-col">
@@ -54,11 +62,11 @@ function Slider({
           <SliderPrimitive.Thumb
             data-slot="slider-thumb"
             key={index}
-            index={_values.length > 1 ? index : undefined}
-            aria-label={ariaLabel}
-            aria-labelledby={ariaLabelledBy}
-            aria-describedby={ariaDescribedBy}
-            aria-valuetext={ariaValueText}
+            index={!isSingleThumb ? index : undefined}
+            aria-label={thumbLabels?.[index] ?? (isSingleThumb ? ariaLabel : undefined)}
+            aria-labelledby={isSingleThumb ? ariaLabelledBy : undefined}
+            aria-describedby={isSingleThumb ? ariaDescribedBy : undefined}
+            aria-valuetext={thumbValueTexts?.[index] ?? (isSingleThumb ? ariaValueText : undefined)}
             className="border-ring ring-ring/50 relative size-3 rounded-full border bg-white transition-[color,box-shadow] after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 focus-visible:outline-hidden has-[:focus-visible]:ring-3 active:ring-3 block shrink-0 select-none disabled:pointer-events-none disabled:opacity-50"
           />
         ))}

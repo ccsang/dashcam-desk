@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   clampRegionPan,
   createDefaultNormalizedBox,
+  getVisibleResizeHandles,
   isRegionInteractiveTarget,
   isRegionTypingTarget,
   moveNormalizedBox,
@@ -235,4 +236,34 @@ void test('Space interactive-target guards skip buttons, links, summaries, slide
   assert.equal(shouldInterceptRegionSpaceKey({ target: stageTarget, phase: 'keydown' }), true);
   assert.equal(shouldInterceptRegionSpaceKey({ target: stageTarget, phase: 'keydown', isComposing: true }), false);
   assert.equal(shouldInterceptRegionSpaceKey({ target: stageTarget, phase: 'keyup', spacePanActive: false }), true);
+});
+
+void test('getVisibleResizeHandles prunes overlapping edge handles on small rendered crop boxes', () => {
+  assert.deepEqual(getVisibleResizeHandles({ width: 120, height: 60 }), [
+    'nw',
+    'n',
+    'ne',
+    'e',
+    'se',
+    's',
+    'sw',
+    'w',
+  ]);
+  assert.deepEqual(getVisibleResizeHandles({ width: 80, height: 18 }), [
+    'nw',
+    'n',
+    'ne',
+    'se',
+    's',
+    'sw',
+  ]);
+  assert.deepEqual(getVisibleResizeHandles({ width: 20, height: 60 }), [
+    'nw',
+    'ne',
+    'e',
+    'se',
+    'sw',
+    'w',
+  ]);
+  assert.deepEqual(getVisibleResizeHandles({ width: 25, height: 12 }), ['nw', 'ne', 'se', 'sw']);
 });

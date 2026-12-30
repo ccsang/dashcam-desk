@@ -35,6 +35,7 @@ import {
   clampRegionPan,
   clampRegionZoom,
   createDefaultNormalizedBox,
+  getVisibleResizeHandles,
   isRegionInteractiveTarget,
   isRegionTypingTarget,
   moveNormalizedBox,
@@ -109,15 +110,21 @@ type SrPreviewState = {
   luminance: string;
 };
 
-const HANDLE_SPECS: Array<{ handle: RegionResizeHandle; className: string; cursor: string; label: string }> = [
-  { handle: 'nw', className: '-left-3 -top-3', cursor: 'nwse-resize', label: '调整左上角' },
-  { handle: 'n', className: 'left-1/2 -top-3 -translate-x-1/2', cursor: 'ns-resize', label: '调整上边' },
-  { handle: 'ne', className: '-right-3 -top-3', cursor: 'nesw-resize', label: '调整右上角' },
-  { handle: 'e', className: '-right-3 top-1/2 -translate-y-1/2', cursor: 'ew-resize', label: '调整右边' },
-  { handle: 'se', className: '-bottom-3 -right-3', cursor: 'nwse-resize', label: '调整右下角' },
-  { handle: 's', className: '-bottom-3 left-1/2 -translate-x-1/2', cursor: 'ns-resize', label: '调整下边' },
-  { handle: 'sw', className: '-bottom-3 -left-3', cursor: 'nesw-resize', label: '调整左下角' },
-  { handle: 'w', className: '-left-3 top-1/2 -translate-y-1/2', cursor: 'ew-resize', label: '调整左边' },
+const HANDLE_SPECS: Array<{
+  handle: RegionResizeHandle;
+  className: string;
+  knobClassName: string;
+  cursor: string;
+  label: string;
+}> = [
+  { handle: 'nw', className: 'right-full bottom-full items-end justify-end', knobClassName: 'translate-x-1 translate-y-1', cursor: 'nwse-resize', label: '调整左上角' },
+  { handle: 'n', className: 'left-1/2 bottom-full -translate-x-1/2 items-end justify-center', knobClassName: 'translate-y-1', cursor: 'ns-resize', label: '调整上边' },
+  { handle: 'ne', className: 'left-full bottom-full items-end justify-start', knobClassName: '-translate-x-1 translate-y-1', cursor: 'nesw-resize', label: '调整右上角' },
+  { handle: 'e', className: 'left-full top-1/2 -translate-y-1/2 items-center justify-start', knobClassName: '-translate-x-1', cursor: 'ew-resize', label: '调整右边' },
+  { handle: 'se', className: 'left-full top-full items-start justify-start', knobClassName: '-translate-x-1 -translate-y-1', cursor: 'nwse-resize', label: '调整右下角' },
+  { handle: 's', className: 'left-1/2 top-full -translate-x-1/2 items-start justify-center', knobClassName: '-translate-y-1', cursor: 'ns-resize', label: '调整下边' },
+  { handle: 'sw', className: 'right-full top-full items-start justify-end', knobClassName: 'translate-x-1 -translate-y-1', cursor: 'nesw-resize', label: '调整左下角' },
+  { handle: 'w', className: 'right-full top-1/2 -translate-y-1/2 items-center justify-end', knobClassName: 'translate-x-1', cursor: 'ew-resize', label: '调整左边' },
 ];
 
 const SR_MODE_OPTIONS: Array<{ value: RegionSuperResolutionMode; label: string; title: string }> = [
@@ -838,6 +845,7 @@ export function PlateRegionDialog({
     box && effectiveStageSize.width > 0
       ? normalizedBoxToViewportRect(box, effectiveStageSize, zoom, pan)
       : null;
+  const visibleResizeHandles = activeRect ? new Set(getVisibleResizeHandles(activeRect)) : null;
   const pixelWidth = box && frameDims.width > 0 ? Math.max(1, Math.round(box.width * frameDims.width)) : 0;
   const pixelHeight = box && frameDims.height > 0 ? Math.max(1, Math.round(box.height * frameDims.height)) : 0;
   const showSrOverlay = Boolean(box && boxIsValid && matchedSrPreview && needSrPreview && !compareHold);
@@ -1086,23 +1094,25 @@ export function PlateRegionDialog({
                   </div>
 
                   {!panModeActive &&
-                    HANDLE_SPECS.map((spec) => (
-                      <button
-                        key={spec.handle}
-                        type="button"
-                        aria-label={`${spec.label}（方向键调整，Shift 加快）`}
-                        data-resize-handle={spec.handle}
-                        className={`group/handle absolute flex min-h-6 min-w-6 size-6 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-1 focus-visible:ring-offset-zinc-950 ${spec.className}`}
-                        style={{ cursor: spec.cursor }}
-                        onPointerDown={handleResizePointerDown(spec.handle)}
-                        onKeyDown={handleResizeKeyDown(spec.handle)}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="block size-2.5 rounded-[2px] border border-sky-700 bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.7)] transition-transform group-hover/handle:scale-110 group-focus-visible/handle:scale-110"
-                        />
-                      </button>
-                    ))}
+                    HANDLE_SPECS.filter((spec) => !visibleResizeHandles || visibleResizeHandles.has(spec.handle)).map(
+                      (spec) => (
+                        <button
+                          key={spec.handle}
+                          type="button"
+                          aria-label={`${spec.label}（方向键调整，Shift 加快）`}
+                          data-resize-handle={spec.handle}
+                          className={`group/handle absolute flex min-h-6 min-w-6 size-6 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-1 focus-visible:ring-offset-zinc-950 ${spec.className}`}
+                          style={{ cursor: spec.cursor }}
+                          onPointerDown={handleResizePointerDown(spec.handle)}
+                          onKeyDown={handleResizeKeyDown(spec.handle)}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`pointer-events-none block size-2.5 rounded-[2px] border border-sky-700 bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.7)] transition-transform group-hover/handle:scale-110 group-focus-visible/handle:scale-110 ${spec.knobClassName}`}
+                          />
+                        </button>
+                      ),
+                    )}
                 </div>
               )}
 

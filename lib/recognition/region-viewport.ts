@@ -4,6 +4,7 @@ export const REGION_MIN_ZOOM = 1;
 export const REGION_MAX_ZOOM = 6;
 export const REGION_ZOOM_STEP = 0.5;
 export const REGION_MIN_BOX_NORM = 0.008;
+export const REGION_EDGE_HANDLE_MIN_SPAN_PX = 36;
 
 export const REGION_TYPING_TARGET_SELECTOR =
   'input,textarea,select,[contenteditable]:not([contenteditable="false"])';
@@ -299,6 +300,26 @@ export function stepNormalizedBoxSize(
   const y = Math.min(1 - height, Math.max(0, centerY - height / 2));
 
   return { x, y, width, height };
+}
+
+export function getVisibleResizeHandles(
+  rect: { width: number; height: number },
+  minEdgeSpanPx = REGION_EDGE_HANDLE_MIN_SPAN_PX,
+): RegionResizeHandle[] {
+  const width = finite(rect.width, 0);
+  const height = finite(rect.height, 0);
+  const threshold = Math.max(0, finite(minEdgeSpanPx, REGION_EDGE_HANDLE_MIN_SPAN_PX));
+  const showHorizontalEdges = width >= threshold;
+  const showVerticalEdges = height >= threshold;
+  const handles: RegionResizeHandle[] = ['nw'];
+  if (showHorizontalEdges) handles.push('n');
+  handles.push('ne');
+  if (showVerticalEdges) handles.push('e');
+  handles.push('se');
+  if (showHorizontalEdges) handles.push('s');
+  handles.push('sw');
+  if (showVerticalEdges) handles.push('w');
+  return handles;
 }
 
 export function zoomToNormalizedBox(
