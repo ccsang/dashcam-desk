@@ -95,9 +95,47 @@ export function ShortcutSettingsPopover({
   const [recordingAction, setRecordingAction] =
     React.useState<CharacterShortcutAction | null>(null);
   const [recordError, setRecordError] = React.useState<string | null>(null);
+  const recorderButtonRef = React.useRef<HTMLButtonElement | null>(null);
+
+  React.useEffect(() => {
+    if (recordingAction) {
+      recorderButtonRef.current?.focus();
+    }
+  }, [recordingAction]);
+
+  // Intercept Escape in capture phase while recording so neither Base UI Popover
+  // nor PlateRegionDialog's outer Dialog closes when canceling a key capture.
+  React.useEffect(() => {
+    if (!recordingAction) return;
+    const onCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      setRecordingAction(null);
+      setRecordError(null);
+    };
+    window.addEventListener('keydown', onCaptureKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', onCaptureKeyDown, { capture: true });
+    };
+  }, [recordingAction]);
 
   const setOpen = React.useCallback(
-    (next: boolean) => {
+    (
+      next: boolean,
+      eventDetails?: { reason?: string; cancel?: () => void },
+    ) => {
+      if (
+        !next &&
+        recordingAction !== null &&
+        eventDetails?.reason === 'escape-key'
+      ) {
+        eventDetails.cancel?.();
+        setRecordingAction(null);
+        setRecordError(null);
+        return;
+      }
       if (!next) {
         setRecordingAction(null);
         setRecordError(null);
@@ -108,7 +146,7 @@ export function ShortcutSettingsPopover({
       }
       controlledOnOpenChange?.(next);
     },
-    [controlledOpen, controlledOnOpenChange, scope],
+    [controlledOpen, controlledOnOpenChange, recordingAction, scope],
   );
 
   const setMode = (mode: ShortcutMode) => {
@@ -143,6 +181,7 @@ export function ShortcutSettingsPopover({
     event.preventDefault();
     event.stopPropagation();
     if (event.key === 'Escape') {
+      event.nativeEvent.stopImmediatePropagation?.();
       setRecordingAction(null);
       setRecordError(null);
       return;
@@ -300,7 +339,7 @@ export function ShortcutSettingsPopover({
             </p>
             <fieldset
               aria-label="修饰键预设"
-              className="grid grid-cols-2 gap-1"
+              className="grid grid-cols-3 gap-1"
             >
               {SHORTCUT_MODIFIER_PRESETS.map((preset) => (
                 <button
@@ -392,9 +431,7 @@ export function ShortcutSettingsPopover({
                       {isRecording ? (
                         <button
                           type="button"
-                          ref={(node) => {
-                            node?.focus();
-                          }}
+                          ref={recorderButtonRef}
                           data-shortcut-recorder="true"
                           aria-label={`正在为${def.label}录入组合键，按 Esc 取消`}
                           onKeyDown={(event) =>

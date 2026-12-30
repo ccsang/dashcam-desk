@@ -23,7 +23,7 @@ export type ShortcutScope = 'review' | 'plate';
 
 export type ShortcutMode = 'default' | 'disabled' | 'modifier';
 
-export type ShortcutModifierPreset = 'alt+shift' | 'ctrl+shift' | 'alt' | 'ctrl';
+export type ShortcutModifierPreset = 'alt+shift' | 'ctrl+shift' | 'ctrl';
 
 export interface CustomShortcutBinding {
   /** Normalized base key: lowercase ASCII letter ('a'-'z'), digit ('0'-'9'), or '=', '-' */
@@ -97,8 +97,11 @@ export const SHORTCUT_MODIFIER_PRESETS: ReadonlyArray<{
 }> = [
   { value: 'alt+shift', label: 'Alt + Shift', description: '推荐，避免与浏览器菜单冲突' },
   { value: 'ctrl+shift', label: 'Ctrl + Shift', description: '跨平台通用修饰键组合' },
-  { value: 'alt', label: 'Alt / Option', description: '单修饰键，macOS 下自动按物理键位匹配' },
-  { value: 'ctrl', label: 'Ctrl', description: '使用 Control 修饰键触发' },
+  {
+    value: 'ctrl',
+    label: 'Ctrl',
+    description: '使用 Control 修饰键触发（车牌框选缩放 Ctrl+=/-/0 将优先控制画布缩放）',
+  },
 ];
 
 export const CHARACTER_SHORTCUT_DEFS: ReadonlyArray<CharacterShortcutDefinition> = [
@@ -224,12 +227,7 @@ function isValidMode(value: unknown): value is ShortcutMode {
 }
 
 function isValidModifierPreset(value: unknown): value is ShortcutModifierPreset {
-  return (
-    value === 'alt+shift' ||
-    value === 'ctrl+shift' ||
-    value === 'alt' ||
-    value === 'ctrl'
-  );
+  return value === 'alt+shift' || value === 'ctrl+shift' || value === 'ctrl';
 }
 
 function isPrintableAsciiShortcutKey(key: string): boolean {
@@ -289,8 +287,6 @@ function presetModifiers(preset: ShortcutModifierPreset): {
       return { ctrl: false, alt: true, shift: true };
     case 'ctrl+shift':
       return { ctrl: true, alt: false, shift: true };
-    case 'alt':
-      return { ctrl: false, alt: true, shift: false };
     case 'ctrl':
       return { ctrl: true, alt: false, shift: false };
   }
@@ -549,14 +545,17 @@ function matchesResolvedBinding(
   if (ctrl !== binding.ctrl || alt !== binding.alt) return false;
 
   const normalizedKey = input.key.length === 1 ? input.key.toLowerCase() : input.key;
-  const isPlusOnDefaultZoomIn =
-    binding.isDefaultSingleKey &&
-    binding.action === 'zoom-in' &&
-    normalizedKey === '+' &&
-    !ctrl &&
-    !alt;
+  // On US and similar layouts, typing '+' requires holding Shift with '='.
+  // Relax the Shift check when the resolved binding's base key is '=' (displayed as '+') and
+  // does not itself require Shift, so '+', 'Ctrl++', and custom 'Alt++' match while
+  // 'ctrl+shift' and 'alt+shift' still strictly require Shift.
+  // Note: In 'ctrl' mode, PlateRegionDialog calls event.preventDefault() on matched zoom-in,
+  // zoom-out, and zoom-reset shortcuts (Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0) so they control
+  // canvas zoom instead of browser page zoom while the dialog is open.
+  const isShiftedPlusForEqualBinding =
+    binding.key === '=' && !binding.shift && shift && normalizedKey === '+';
 
-  if (!isPlusOnDefaultZoomIn && shift !== binding.shift) {
+  if (!isShiftedPlusForEqualBinding && shift !== binding.shift) {
     return false;
   }
 

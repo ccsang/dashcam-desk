@@ -890,14 +890,21 @@ function DashboardContent() {
   const videoRef = React.useRef<ReviewPlayer | null>(null);
   const [shortcutPreferences, setShortcutPreferences] =
     React.useState<ShortcutPreferences>(DEFAULT_SHORTCUT_PREFERENCES);
+  const shortcutPreferencesDirtyRef = React.useRef(false);
+  const updateShortcutPreferences = React.useCallback<
+    React.Dispatch<React.SetStateAction<ShortcutPreferences>>
+  >((update) => {
+    shortcutPreferencesDirtyRef.current = true;
+    setShortcutPreferences(update);
+  }, []);
   const shortcutPreferencesContextValue = React.useMemo(
     () => ({
       preferences: shortcutPreferences,
-      setPreferences: setShortcutPreferences,
+      setPreferences: updateShortcutPreferences,
     }),
-    [shortcutPreferences],
+    [shortcutPreferences, updateShortcutPreferences],
   );
-  const preferencesReady = React.useRef(false);
+  const [preferencesLoaded, setPreferencesLoaded] = React.useState(false);
   const preferencesRef = React.useRef<ScanInput>({
     directory: '',
     timeOffsetSeconds: 0,
@@ -990,11 +997,14 @@ function DashboardContent() {
         ) {
           setTimeOffsetInput(String(parsed.timeOffsetSeconds));
         }
-        if (parsed.shortcuts !== undefined) {
+        if (
+          parsed.shortcuts !== undefined &&
+          !shortcutPreferencesDirtyRef.current
+        ) {
           setShortcutPreferences(normalizeShortcutPreferences(parsed.shortcuts));
         }
       }
-      preferencesReady.current = true;
+      setPreferencesLoaded(true);
     }
     void restorePreferences();
     return () => {
@@ -1008,7 +1018,7 @@ function DashboardContent() {
       timeOffsetSeconds: parseTimeOffset(timeOffsetInput),
     };
     preferencesRef.current = preference;
-    if (!preferencesReady.current) return;
+    if (!preferencesLoaded) return;
     const persistedPreference = {
       ...preference,
       shortcuts: shortcutPreferences,
@@ -1027,7 +1037,7 @@ function DashboardContent() {
         /* Storage may be unavailable. */
       }
     }
-  }, [directory, timeOffsetInput, shortcutPreferences]);
+  }, [directory, timeOffsetInput, shortcutPreferences, preferencesLoaded]);
 
   const checkHealth = React.useCallback(async () => {
     setHealth({ status: 'checking' });

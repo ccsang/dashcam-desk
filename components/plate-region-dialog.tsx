@@ -550,6 +550,12 @@ export function PlateRegionDialog({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || isTyping(event.target)) return;
+      if (
+        event.key === 'Escape' &&
+        Boolean(document.querySelector('[data-shortcut-recorder="true"]'))
+      ) {
+        return;
+      }
       if (event.code === 'Space' && !showShortcuts) {
         event.preventDefault();
         if (!event.repeat) setSpacePressed(true);
@@ -817,7 +823,16 @@ export function PlateRegionDialog({
   return (
     <Dialog
       open
-      onOpenChange={(open) => {
+      onOpenChange={(open, eventDetails) => {
+        if (
+          !open &&
+          eventDetails?.reason === 'escape-key' &&
+          (showShortcuts ||
+            Boolean(document.querySelector('[data-shortcut-recorder="true"]')))
+        ) {
+          eventDetails.cancel();
+          return;
+        }
         if (!open) {
           requestRef.current?.abort();
           previewAbortRef.current?.abort();

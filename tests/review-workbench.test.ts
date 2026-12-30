@@ -11,6 +11,7 @@ import {
   plateCharacterShortcut,
   plateShortcutHelpItems,
   reviewShortcut,
+  SHORTCUT_MODIFIER_PRESETS,
   validateCustomShortcutBinding,
   type ShortcutPreferences,
 } from '../lib/review/shortcuts.ts';
@@ -160,6 +161,12 @@ void test('disabling character shortcuts stops all twelve single-character keys 
 });
 
 void test('modifier-required presets gate all review and plate character shortcuts behind non-printable modifiers', () => {
+  assert.deepEqual(
+    SHORTCUT_MODIFIER_PRESETS.map((preset) => preset.value),
+    ['alt+shift', 'ctrl+shift', 'ctrl'],
+    'bare alt preset is excluded to avoid Alt+F/V/H browser menu conflicts',
+  );
+
   const altShift: ShortcutPreferences = {
     mode: 'modifier',
     modifierPreset: 'alt+shift',
@@ -168,6 +175,11 @@ void test('modifier-required presets gate all review and plate character shortcu
   const ctrlShift: ShortcutPreferences = {
     mode: 'modifier',
     modifierPreset: 'ctrl+shift',
+    customBindings: {},
+  };
+  const ctrlOnly: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'ctrl',
     customBindings: {},
   };
 
@@ -208,6 +220,40 @@ void test('modifier-required presets gate all review and plate character shortcu
     'zoom-in',
   );
   assert.equal(
+    plateCharacterShortcut({ key: '±', code: 'Equal', altKey: true, shiftKey: true }, altShift),
+    'zoom-in',
+    'macOS Option+Shift+= matches zoom-in in alt+shift mode',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '=', code: 'Equal', altKey: true }, altShift),
+    null,
+    'alt+shift mode still requires Shift for zoom-in',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true }, ctrlShift),
+    'zoom-in',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '=', code: 'Equal', ctrlKey: true }, ctrlShift),
+    null,
+    'ctrl+shift mode still requires Shift for zoom-in',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '=', code: 'Equal', ctrlKey: true }, ctrlOnly),
+    'zoom-in',
+    'Ctrl+= matches zoom-in in ctrl mode',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true }, ctrlOnly),
+    'zoom-in',
+    'Ctrl++ (with Shift on US keyboards) matches zoom-in in ctrl mode',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '+', code: 'NumpadAdd', ctrlKey: true }, ctrlOnly),
+    'zoom-in',
+    'Ctrl+Numpad+ matches zoom-in in ctrl mode',
+  );
+  assert.equal(
     plateCharacterShortcut({ key: '-', code: 'Minus', ctrlKey: true, shiftKey: true }, ctrlShift),
     'zoom-out',
   );
@@ -230,23 +276,27 @@ void test('modifier-required presets gate all review and plate character shortcu
 });
 
 void test('macOS Option shortcuts match via event.code even when event.key produces special or dead characters, and ignore composing', () => {
-  const altMode: ShortcutPreferences = {
-    mode: 'modifier',
-    modifierPreset: 'alt',
-    customBindings: {},
-  };
   const altShiftMode: ShortcutPreferences = {
     mode: 'modifier',
     modifierPreset: 'alt+shift',
     customBindings: {},
   };
+  const customAltMode: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'alt+shift',
+    customBindings: {
+      capture: { key: 's', code: 'KeyS', alt: true },
+      start: { key: 'i', code: 'KeyI', alt: true },
+      'zoom-reset': { key: '0', code: 'Digit0', alt: true },
+    },
+  };
 
   assert.equal(
-    reviewShortcut({ key: 'ß', code: 'KeyS', altKey: true }, altMode),
+    reviewShortcut({ key: 'ß', code: 'KeyS', altKey: true }, customAltMode),
     'capture',
   );
   assert.equal(
-    reviewShortcut({ key: 'Dead', code: 'KeyI', altKey: true }, altMode),
+    reviewShortcut({ key: 'Dead', code: 'KeyI', altKey: true }, customAltMode),
     'start',
   );
   assert.equal(
@@ -258,17 +308,17 @@ void test('macOS Option shortcuts match via event.code even when event.key produ
     'compare',
   );
   assert.equal(
-    plateCharacterShortcut({ key: 'º', code: 'Digit0', altKey: true }, altMode),
+    plateCharacterShortcut({ key: 'º', code: 'Digit0', altKey: true }, customAltMode),
     'zoom-reset',
   );
   assert.equal(
-    plateCharacterShortcut({ key: 'ƒ', code: 'KeyF', altKey: true }, altMode),
+    plateCharacterShortcut({ key: 'Ï', code: 'KeyF', altKey: true, shiftKey: true }, altShiftMode),
     'focus-selection',
   );
   assert.equal(
     reviewShortcut(
       { key: 'ß', code: 'KeyS', altKey: true, isComposing: true },
-      altMode,
+      customAltMode,
     ),
     null,
   );
@@ -325,6 +375,7 @@ void test('custom per-action remapping validates modifiers, blocks Windows/Linux
     customBindings: {
       capture: { key: 'k', code: 'KeyK', ctrl: true, shift: true },
       compare: { key: 'p', code: 'KeyP', alt: true, shift: true },
+      'zoom-in': { key: '=', code: 'Equal', ctrl: true },
     },
   };
 
@@ -340,6 +391,15 @@ void test('custom per-action remapping validates modifiers, blocks Windows/Linux
   assert.equal(
     plateCharacterShortcut({ key: '∏', code: 'KeyP', altKey: true, shiftKey: true }, customPrefs),
     'compare',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '+', code: 'Equal', ctrlKey: true, shiftKey: true }, customPrefs),
+    'zoom-in',
+    'custom Ctrl+= binding also matches Ctrl++ with Shift',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '=', code: 'Equal', ctrlKey: true }, customPrefs),
+    'zoom-in',
   );
   assert.equal(
     matchesCharacterShortcutRelease('compare', { key: 'Alt' }, customPrefs),
@@ -414,4 +474,16 @@ void test('shortcut formatting, aria-keyshortcuts, plate help items, and prefere
   assert.deepEqual(normalized.customBindings, {
     capture: { key: 'k', code: 'KeyK', alt: true, shift: true },
   });
+
+  const legacyAltNormalized = normalizeShortcutPreferences({
+    mode: 'modifier',
+    modifierPreset: 'alt',
+    customBindings: {},
+  });
+  assert.equal(legacyAltNormalized.mode, 'modifier');
+  assert.equal(
+    legacyAltNormalized.modifierPreset,
+    'alt+shift',
+    'removed bare alt preset falls back to alt+shift',
+  );
 });
