@@ -625,6 +625,8 @@
   .review-toolbar > div { flex-wrap: wrap; }
   .review-toolbar output { margin-left: auto; }
   .case-status-filter { width: 128px; }
+  .review-actionbar > div:last-child > [data-slot='button'] { min-width: 0; max-width: 100%; }
+  .review-actionbar select { min-width: 0; max-width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   .desk-app *, .desk-app *::before, .desk-app *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
