@@ -6,7 +6,7 @@ body:has(.mygo-workspace),
   --mygo-canvas: #f4f4f6;
   --mygo-surface: #fff;
   --mygo-media: #e9ebef;
-  --mygo-hairline: #7c828d;
+  --mygo-hairline: #e1e3e9;
   --mygo-text: #191a1f;
   --mygo-secondary: #595e69;
   --mygo-pressed: #e8e9ef;
@@ -1756,6 +1756,6 @@ button.chain-health-badge:focus-visible {
 }
 
 @media (prefers-contrast: more) {
-  body:has(.mygo-workspace), .mygo-workspace, .mygo-task-sheet, .mygo-permission-dialog { --mygo-hairline: #5c6270; }
+  body:has(.mygo-workspace), .mygo-workspace, .mygo-task-sheet, .mygo-permission-dialog { --mygo-hairline: #8f929b; }
   .mygo-titlebar [aria-current='page'], .mygo-filter-group [aria-pressed='true'] { outline: 1px solid currentColor; }
 }
