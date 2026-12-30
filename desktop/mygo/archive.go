@@ -53,9 +53,12 @@ func (d *Desktop) SaveCaseArchive(ctx context.Context, ids archiveIDs) (*archive
 	if !archiveCaseID.MatchString(ids.CaseID) || !validArchiveExportID(ids.ExportID) {
 		return nil, errors.New("素材版本无效。")
 	}
+	if d.desktopToken == "" {
+		return nil, errors.New("本地服务不可用，请重启证据台。")
+	}
 	endpoint := d.origin + "/api/local/history/" + url.PathEscape(ids.CaseID) +
 		"/export/" + url.PathEscape(ids.ExportID) + "/archive"
-	result, err := prepareCaseArchive(ctx, endpoint)
+	result, err := prepareCaseArchive(ctx, endpoint, d.desktopToken)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +113,7 @@ func (d *Desktop) SaveCaseArchive(ctx context.Context, ids archiveIDs) (*archive
 	}
 	defer destination.Close()
 	name := filepath.Base(choice)
-	if err := writeCaseArchive(ctx, endpoint+"/download", destination, name); err != nil {
+	if err := writeCaseArchive(ctx, endpoint+"/download", d.desktopToken, destination, name); err != nil {
 		return nil, err
 	}
 	result.Path = filepath.Join(parent, name)
@@ -130,16 +133,19 @@ func validArchiveDownloadPath(path string) bool {
 		validArchiveExportID(parts[6]) && parts[7] == "archive" && parts[8] == "download"
 }
 
-func archiveRequest(ctx context.Context, method, endpoint string) (*http.Response, error) {
+func archiveRequest(ctx context.Context, method, endpoint, desktopToken string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
+	if desktopToken != "" {
+		request.Header.Set("X-Accidant-Desktop-Token", desktopToken)
+	}
 	return localHTTP.Do(request)
 }
 
-func prepareCaseArchive(ctx context.Context, endpoint string) (*archiveSaveResult, error) {
-	response, err := archiveRequest(ctx, http.MethodPost, endpoint)
+func prepareCaseArchive(ctx context.Context, endpoint, desktopToken string) (*archiveSaveResult, error) {
+	response, err := archiveRequest(ctx, http.MethodPost, endpoint, desktopToken)
 	if err != nil {
 		return nil, fmt.Errorf("无法准备归档：%w", err)
 	}
@@ -171,8 +177,8 @@ func prepareCaseArchive(ctx context.Context, endpoint string) (*archiveSaveResul
 	return &archiveSaveResult{Cleanup: info.Cleanup, CleanupError: info.CleanupError}, nil
 }
 
-func writeCaseArchive(ctx context.Context, endpoint string, destination *os.Root, name string) error {
-	response, err := archiveRequest(ctx, http.MethodGet, endpoint)
+func writeCaseArchive(ctx context.Context, endpoint, desktopToken string, destination *os.Root, name string) error {
+	response, err := archiveRequest(ctx, http.MethodGet, endpoint, desktopToken)
 	if err != nil {
 		return fmt.Errorf("归档读取失败：%w", err)
 	}
