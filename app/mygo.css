@@ -1733,7 +1733,6 @@ button.chain-health-badge:focus-visible {
     grid-column: 1;
     grid-row: 1;
     min-width: 0;
-    padding-left: 0;
   }
   .mygo-title-actions {
     grid-column: 2;

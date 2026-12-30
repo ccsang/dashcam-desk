@@ -32,9 +32,17 @@ void test('MyGo workspace shell and titlebar use flex-column layout and wrap bel
     css,
     /\.mygo-desktop-body,\s*\.mygo-workspace \.review-workspace\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*0;[^}]*height:\s*auto;/u,
   );
+  assert.match(css, /\.mygo-brand\s*\{[^}]*padding-left:\s*var\(--mygo-titlebar-inset-left,\s*72px\);/u);
   assert.match(
     css,
     /@media \(max-width:\s*1023px\)\s*\{[\s\S]*?\.mygo-titlebar\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto;[\s\S]*?\.mygo-primary-nav\s*\{[\s\S]*?flex-wrap:\s*wrap;/u,
+  );
+  const narrowMediaMatch = css.match(/@media \(max-width:\s*1023px\)\s*\{([\s\S]*?)\n\}/u);
+  assert.ok(narrowMediaMatch, 'expected @media (max-width: 1023px) block in app/mygo.css');
+  assert.doesNotMatch(
+    narrowMediaMatch[1],
+    /\.mygo-brand\s*\{[^}]*padding-left:\s*0\b/u,
+    '.mygo-brand must keep --mygo-titlebar-inset-left inside @media (max-width: 1023px) to avoid macOS traffic-light overlap',
   );
 });
 
