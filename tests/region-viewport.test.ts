@@ -2,12 +2,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   clampRegionPan,
+  createDefaultNormalizedBox,
+  isRegionInteractiveTarget,
+  isRegionTypingTarget,
   moveNormalizedBox,
   normalizedBoxFromPoints,
   normalizedBoxToViewportRect,
+  nudgeResizeNormalizedBox,
   panRegionByWheel,
+  REGION_INTERACTIVE_TARGET_SELECTOR,
   REGION_MAX_ZOOM,
+  REGION_MIN_BOX_NORM,
+  REGION_TYPING_TARGET_SELECTOR,
   resizeNormalizedBox,
+  shouldInterceptRegionSpaceKey,
+  stepNormalizedBoxSize,
   viewportPointToNormalizedFrame,
   zoomRegionAt,
   zoomToNormalizedBox,
@@ -132,4 +141,98 @@ void test('reviewShortcut maps unmodified r/R to region capture and blocks insid
   assert.equal(reviewShortcut({ key: 'r', metaKey: true }), null);
   assert.equal(reviewShortcut({ key: 'r', editing: true }), null);
   assert.equal(reviewShortcut({ key: 'r', overlay: true }), null);
+});
+
+void test('createDefaultNormalizedBox centers a valid crop inside 1x and zoomed viewports', () => {
+  const size = { width: 1000, height: 500 };
+
+  const at1x = createDefaultNormalizedBox(size, 1, { x: 0, y: 0 });
+  assert.ok(Math.abs(at1x.x + at1x.width / 2 - 0.5) < 1e-6);
+  assert.ok(Math.abs(at1x.y + at1x.height / 2 - 0.5) < 1e-6);
+  assert.ok(at1x.width >= REGION_MIN_BOX_NORM);
+  assert.ok(at1x.height >= REGION_MIN_BOX_NORM);
+
+  // At 4x zoom panned to top-right quadrant: visible source u in [0.75, 1.0], v in [0, 0.25]
+  const pan = clampRegionPan({ x: -1500, y: 750 }, size, 4);
+  const at4x = createDefaultNormalizedBox(size, 4, pan);
+  assert.ok(Math.abs(at4x.x + at4x.width / 2 - 0.875) < 1e-6);
+  assert.ok(Math.abs(at4x.y + at4x.height / 2 - 0.125) < 1e-6);
+  assert.ok(at4x.x >= 0.75 && at4x.x + at4x.width <= 1);
+  assert.ok(at4x.y >= 0 && at4x.y + at4x.height <= 0.25);
+  assert.ok(at4x.width >= REGION_MIN_BOX_NORM && at4x.height >= REGION_MIN_BOX_NORM);
+});
+
+void test('nudgeResizeNormalizedBox clamps frame boundaries and enforces REGION_MIN_BOX_NORM', () => {
+  const box = { x: 0.4, y: 0.4, width: 0.2, height: 0.1 };
+
+  // Expand NW corner past (0, 0) clamps cleanly at frame edges while keeping SE fixed.
+  const expandedNw = nudgeResizeNormalizedBox(box, 'nw', { x: -0.9, y: -0.9 });
+  assert.equal(expandedNw.x, 0);
+  assert.equal(expandedNw.y, 0);
+  assert.ok(Math.abs(expandedNw.width - 0.6) < 1e-6);
+  assert.ok(Math.abs(expandedNw.height - 0.5) < 1e-6);
+
+  // Expand SE corner past (1, 1) clamps cleanly at frame edges while keeping NW fixed.
+  const expandedSe = nudgeResizeNormalizedBox(box, 'se', { x: 0.9, y: 0.9 });
+  assert.ok(Math.abs(expandedSe.x - 0.4) < 1e-6);
+  assert.ok(Math.abs(expandedSe.y - 0.4) < 1e-6);
+  assert.ok(Math.abs(expandedSe.width - 0.6) < 1e-6);
+  assert.ok(Math.abs(expandedSe.height - 0.6) < 1e-6);
+
+  // Shrinking west edge past east edge stops at REGION_MIN_BOX_NORM instead of flipping.
+  const shrunkW = nudgeResizeNormalizedBox(box, 'w', { x: 0.5, y: 0 });
+  assert.ok(Math.abs(shrunkW.width - REGION_MIN_BOX_NORM) < 1e-6);
+  assert.ok(Math.abs(shrunkW.x - (0.6 - REGION_MIN_BOX_NORM)) < 1e-6);
+  assert.ok(Math.abs(shrunkW.height - 0.1) < 1e-6);
+
+  // Shrinking south edge past north edge stops at REGION_MIN_BOX_NORM.
+  const shrunkS = nudgeResizeNormalizedBox(box, 's', { x: 0, y: -0.5 });
+  assert.ok(Math.abs(shrunkS.height - REGION_MIN_BOX_NORM) < 1e-6);
+  assert.ok(Math.abs(shrunkS.y - 0.4) < 1e-6);
+  assert.ok(Math.abs(shrunkS.width - 0.2) < 1e-6);
+});
+
+void test('stepNormalizedBoxSize adjusts dimensions around center with clamping and min-size guard', () => {
+  const box = { x: 0.45, y: 0.45, width: 0.1, height: 0.1 };
+  const grown = stepNormalizedBoxSize(box, { width: 0.04, height: -0.2 });
+  assert.ok(Math.abs(grown.width - 0.14) < 1e-6);
+  assert.ok(Math.abs(grown.x + grown.width / 2 - 0.5) < 1e-6);
+  assert.ok(Math.abs(grown.height - REGION_MIN_BOX_NORM) < 1e-6);
+  assert.ok(Math.abs(grown.y + grown.height / 2 - 0.5) < 1e-6);
+
+  const edgeBox = { x: 0.92, y: 0.92, width: 0.08, height: 0.08 };
+  const clamped = stepNormalizedBoxSize(edgeBox, { width: 0.2, height: 0.2 });
+  assert.ok(clamped.x >= 0 && clamped.x + clamped.width <= 1 + 1e-6);
+  assert.ok(clamped.y >= 0 && clamped.y + clamped.height <= 1 + 1e-6);
+});
+
+void test('Space interactive-target guards skip buttons, links, summaries, sliders, and inputs', () => {
+  const makeTarget = (matchedSelector: string | null) => ({
+    closest: (selector: string) =>
+      matchedSelector && selector.split(',').includes(matchedSelector) ? {} : null,
+  });
+
+  for (const interactive of ['button', 'a[href]', 'summary', '[role="button"]', '[role="slider"]']) {
+    assert.ok(REGION_INTERACTIVE_TARGET_SELECTOR.includes(interactive));
+    const target = makeTarget(interactive);
+    assert.equal(isRegionInteractiveTarget(target), true);
+    assert.equal(shouldInterceptRegionSpaceKey({ target, phase: 'keydown' }), false);
+    assert.equal(shouldInterceptRegionSpaceKey({ target, phase: 'keyup', spacePanActive: false }), false);
+    // If focus shifted onto a button while Space-panning, keyup must still intercept to prevent stray click.
+    assert.equal(shouldInterceptRegionSpaceKey({ target, phase: 'keyup', spacePanActive: true }), true);
+  }
+
+  for (const typing of ['input', 'textarea', 'select']) {
+    assert.ok(REGION_TYPING_TARGET_SELECTOR.includes(typing));
+    const target = makeTarget(typing);
+    assert.equal(isRegionTypingTarget(target), true);
+    assert.equal(shouldInterceptRegionSpaceKey({ target, phase: 'keydown' }), false);
+  }
+
+  const stageTarget = makeTarget(null);
+  assert.equal(isRegionInteractiveTarget(stageTarget), false);
+  assert.equal(isRegionTypingTarget(stageTarget), false);
+  assert.equal(shouldInterceptRegionSpaceKey({ target: stageTarget, phase: 'keydown' }), true);
+  assert.equal(shouldInterceptRegionSpaceKey({ target: stageTarget, phase: 'keydown', isComposing: true }), false);
+  assert.equal(shouldInterceptRegionSpaceKey({ target: stageTarget, phase: 'keyup', spacePanActive: false }), true);
 });
