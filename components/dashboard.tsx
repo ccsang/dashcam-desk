@@ -130,6 +130,16 @@ import {
 import { ReviewSaveQueue } from '@/lib/review/save-queue';
 import { PlateCandidates } from '@/components/plate-candidates';
 import { PlateRegionDialog, type PlateRegionSource } from '@/components/plate-region-dialog';
+import { ShortcutPreferencesProvider } from '@/components/shortcut-settings-popover';
+import { KeyHint } from '@/components/key-hint';
+import {
+  DEFAULT_SHORTCUT_PREFERENCES,
+  formatAriaKeyShortcuts,
+  formatShortcutHint,
+  formatShortcutTitle,
+  normalizeShortcutPreferences,
+  type ShortcutPreferences,
+} from '@/lib/review/shortcuts';
 import { appendRegionCandidates } from '@/lib/review/plate-region';
 import { atPlateTarget, plateTargetKey, type PlateTarget } from '@/lib/recognition/plate-target';
 import type { PlateCandidate } from '@/lib/recognition/event-analyzer';
@@ -878,6 +888,15 @@ function DashboardContent() {
   const dirtyFieldsRef = React.useRef<ReviewDirtyFields>({});
   const reviewedEventTimeRef = React.useRef('');
   const videoRef = React.useRef<ReviewPlayer | null>(null);
+  const [shortcutPreferences, setShortcutPreferences] =
+    React.useState<ShortcutPreferences>(DEFAULT_SHORTCUT_PREFERENCES);
+  const shortcutPreferencesContextValue = React.useMemo(
+    () => ({
+      preferences: shortcutPreferences,
+      setPreferences: setShortcutPreferences,
+    }),
+    [shortcutPreferences],
+  );
   const preferencesReady = React.useRef(false);
   const preferencesRef = React.useRef<ScanInput>({
     directory: '',
@@ -971,6 +990,9 @@ function DashboardContent() {
         ) {
           setTimeOffsetInput(String(parsed.timeOffsetSeconds));
         }
+        if (parsed.shortcuts !== undefined) {
+          setShortcutPreferences(normalizeShortcutPreferences(parsed.shortcuts));
+        }
       }
       preferencesReady.current = true;
     }
@@ -987,18 +1009,25 @@ function DashboardContent() {
     };
     preferencesRef.current = preference;
     if (!preferencesReady.current) return;
+    const persistedPreference = {
+      ...preference,
+      shortcuts: shortcutPreferences,
+    };
     if (window.evidenceDesktop) {
       void window.evidenceDesktop
-        .setPreferences(preference)
+        .setPreferences(persistedPreference)
         .catch(() => undefined);
     } else {
       try {
-        window.localStorage.setItem(PREFERENCE_KEY, JSON.stringify(preference));
+        window.localStorage.setItem(
+          PREFERENCE_KEY,
+          JSON.stringify(persistedPreference),
+        );
       } catch {
         /* Storage may be unavailable. */
       }
     }
-  }, [directory, timeOffsetInput]);
+  }, [directory, timeOffsetInput, shortcutPreferences]);
 
   const checkHealth = React.useCallback(async () => {
     setHealth({ status: 'checking' });
@@ -3234,6 +3263,7 @@ function DashboardContent() {
   const caseNavigationDisabled = switchingReview || (isExporting && !detachedAllowed);
 
   return (
+    <ShortcutPreferencesProvider value={shortcutPreferencesContextValue}>
     <main className={`desk-app h-dvh overflow-hidden bg-background text-foreground ${mygo ? 'mygo-workspace' : ''}`}>
       {mygo ? <header className="mygo-titlebar">
         <div className="mygo-brand"><Image src="/app-icon.png" width={19} height={19} alt="" unoptimized /> {brandName}</div>
@@ -4284,9 +4314,11 @@ function DashboardContent() {
                         disabled={isAnalyzing || switchingReview || staleReview} onChange={e=>setCaseField('plate',e.target.value)} />
                     </label>
                     {offlineStates.includes(caseState) ? <p className="text-xs text-muted-foreground">线下材料可留空</p> : null}
-                    <Button size="sm" variant="outline" title="框选当前画面补识别 (R)" aria-keyshortcuts="R"
+                    <Button size="sm" variant="outline"
+                      title={formatShortcutTitle('框选当前画面补识别', 'region', shortcutPreferences)}
+                      aria-keyshortcuts={formatAriaKeyShortcuts('region', shortcutPreferences)}
                       disabled={!playerVideo || !captureReady || isAnalyzing || switchingReview || staleReview}
-                      onClick={() => void openPlateRegionDialog()}><ScanLine />框选当前画面补识别</Button>
+                      onClick={() => void openPlateRegionDialog()}><ScanLine />框选当前画面补识别 <KeyHint>{formatShortcutHint('region', shortcutPreferences)}</KeyHint></Button>
                     {isAnalyzing ? <div className="flex items-center gap-2"><TaskFeedback label={analysisActivity.label} startedAt={analysisActivity.startedAt}
                       detail={analysisActivity.total ? `${analysisActivity.completed ?? 0} / ${analysisActivity.total} 张` : undefined} /><Button size="sm" variant="ghost" onClick={invalidateActiveAnalysis}>取消</Button></div> : null}
                     <PlateCandidates key={selectedEvent.id} candidates={currentPlateCandidates} videos={relatedVideos} photoUrl={selectedEvent.photo.streamUrl}
@@ -5088,6 +5120,7 @@ function DashboardContent() {
         </SheetContent>
       </Sheet> : null}
     </main>
+    </ShortcutPreferencesProvider>
   );
 }
 

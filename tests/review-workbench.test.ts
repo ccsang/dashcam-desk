@@ -1,6 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reviewShortcut } from '../lib/review/shortcuts.ts';
+import {
+  bindingFromKeyboardEvent,
+  DEFAULT_SHORTCUT_PREFERENCES,
+  formatAriaKeyShortcuts,
+  formatShortcutHint,
+  formatShortcutTitle,
+  matchesCharacterShortcutRelease,
+  normalizeShortcutPreferences,
+  plateCharacterShortcut,
+  plateShortcutHelpItems,
+  reviewShortcut,
+  validateCustomShortcutBinding,
+  type ShortcutPreferences,
+} from '../lib/review/shortcuts.ts';
 import {
   groupedReviewIssues,
   reviewGroupForIssue,
@@ -120,4 +133,285 @@ void test('inspector tabs wrap with arrows and support Home/End without taking u
   assert.equal(reviewGroupForKey('evidence', 'End'), 'location');
   for (const key of ['Tab', 'Enter', ' ', 's', 'ArrowUp', 'ArrowDown'])
     assert.equal(reviewGroupForKey('behavior', key), null, key);
+});
+
+void test('disabling character shortcuts stops all twelve single-character keys while keeping non-character playback keys active', () => {
+  const disabled: ShortcutPreferences = {
+    mode: 'disabled',
+    modifierPreset: 'alt+shift',
+    customBindings: {},
+  };
+
+  for (const key of ['s', 'S', 'r', 'R', 'i', 'I', 'o', 'O']) {
+    assert.equal(reviewShortcut({ key }, disabled), null, `review ${key}`);
+  }
+  for (const key of ['c', 'C', '=', '+', '-', '0', 'f', 'F', 'v', 'V', 'h', 'H']) {
+    assert.equal(
+      plateCharacterShortcut({ key }, disabled),
+      null,
+      `plate ${key}`,
+    );
+  }
+
+  assert.equal(reviewShortcut({ key: ' ' }, disabled), 'play');
+  assert.equal(reviewShortcut({ key: 'ArrowLeft' }, disabled), 'previous-frame');
+  assert.equal(reviewShortcut({ key: 'ArrowRight' }, disabled), 'next-frame');
+  assert.equal(reviewShortcut({ key: ' ', nativeSpace: true }, disabled), null);
+});
+
+void test('modifier-required presets gate all review and plate character shortcuts behind non-printable modifiers', () => {
+  const altShift: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'alt+shift',
+    customBindings: {},
+  };
+  const ctrlShift: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'ctrl+shift',
+    customBindings: {},
+  };
+
+  for (const key of ['s', 'r', 'i', 'o']) {
+    assert.equal(reviewShortcut({ key }, altShift), null, `unmodified ${key}`);
+    assert.equal(
+      reviewShortcut({ key, shiftKey: true }, altShift),
+      null,
+      `shift-only ${key}`,
+    );
+  }
+  assert.equal(
+    reviewShortcut({ key: 'S', code: 'KeyS', altKey: true, shiftKey: true }, altShift),
+    'capture',
+  );
+  assert.equal(
+    reviewShortcut({ key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true }, ctrlShift),
+    'region',
+  );
+  assert.equal(
+    reviewShortcut({ key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true }, ctrlShift),
+    'start',
+  );
+  assert.equal(
+    reviewShortcut({ key: 'O', code: 'KeyO', altKey: true, shiftKey: true }, altShift),
+    'end',
+  );
+
+  for (const key of ['c', '=', '+', '-', '0', 'f', 'v', 'h']) {
+    assert.equal(plateCharacterShortcut({ key }, ctrlShift), null, `unmodified ${key}`);
+  }
+  assert.equal(
+    plateCharacterShortcut({ key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }, ctrlShift),
+    'compare',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '+', code: 'Equal', altKey: true, shiftKey: true }, altShift),
+    'zoom-in',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '-', code: 'Minus', ctrlKey: true, shiftKey: true }, ctrlShift),
+    'zoom-out',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '0', code: 'Digit0', altKey: true, shiftKey: true }, altShift),
+    'zoom-reset',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true }, ctrlShift),
+    'focus-selection',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: 'V', code: 'KeyV', altKey: true, shiftKey: true }, altShift),
+    'tool-select',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: 'H', code: 'KeyH', ctrlKey: true, shiftKey: true }, ctrlShift),
+    'tool-pan',
+  );
+});
+
+void test('macOS Option shortcuts match via event.code even when event.key produces special or dead characters, and ignore composing', () => {
+  const altMode: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'alt',
+    customBindings: {},
+  };
+  const altShiftMode: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'alt+shift',
+    customBindings: {},
+  };
+
+  assert.equal(
+    reviewShortcut({ key: 'ß', code: 'KeyS', altKey: true }, altMode),
+    'capture',
+  );
+  assert.equal(
+    reviewShortcut({ key: 'Dead', code: 'KeyI', altKey: true }, altMode),
+    'start',
+  );
+  assert.equal(
+    reviewShortcut({ key: 'Í', code: 'KeyS', altKey: true, shiftKey: true }, altShiftMode),
+    'capture',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true }, altShiftMode),
+    'compare',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: 'º', code: 'Digit0', altKey: true }, altMode),
+    'zoom-reset',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: 'ƒ', code: 'KeyF', altKey: true }, altMode),
+    'focus-selection',
+  );
+  assert.equal(
+    reviewShortcut(
+      { key: 'ß', code: 'KeyS', altKey: true, isComposing: true },
+      altMode,
+    ),
+    null,
+  );
+  assert.equal(
+    plateCharacterShortcut(
+      { key: 'Ç', code: 'KeyC', altKey: true, shiftKey: true, isComposing: true },
+      altShiftMode,
+    ),
+    null,
+  );
+});
+
+void test('custom per-action remapping validates modifiers, blocks Windows/Linux Alt menu keys, and routes review and plate actions', () => {
+  assert.equal(
+    validateCustomShortcutBinding({ key: 'k', code: 'KeyK' }).valid,
+    false,
+    'unmodified custom binding is rejected',
+  );
+  assert.equal(
+    validateCustomShortcutBinding({ key: 'k', code: 'KeyK', shift: true }).valid,
+    false,
+    'shift-only custom binding is rejected',
+  );
+  assert.equal(
+    validateCustomShortcutBinding({ key: 'f', code: 'KeyF', alt: true }).valid,
+    false,
+    'bare Alt+F conflicts with browser File menu',
+  );
+  assert.equal(
+    validateCustomShortcutBinding({ key: 'f', code: 'KeyF', alt: true, shift: true }).valid,
+    true,
+  );
+
+  const capturedMacOption = bindingFromKeyboardEvent({
+    key: '˚',
+    code: 'KeyK',
+    altKey: true,
+    shiftKey: true,
+  });
+  assert.deepEqual(capturedMacOption.binding, {
+    key: 'k',
+    code: 'KeyK',
+    alt: true,
+    shift: true,
+  });
+  assert.ok(
+    bindingFromKeyboardEvent({ key: 's', code: 'KeyS', metaKey: true }).error,
+    'Meta combinations are rejected',
+  );
+
+  const customPrefs: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'alt+shift',
+    customBindings: {
+      capture: { key: 'k', code: 'KeyK', ctrl: true, shift: true },
+      compare: { key: 'p', code: 'KeyP', alt: true, shift: true },
+    },
+  };
+
+  assert.equal(
+    reviewShortcut({ key: 'S', code: 'KeyS', altKey: true, shiftKey: true }, customPrefs),
+    null,
+    'old binding no longer fires once remapped',
+  );
+  assert.equal(
+    reviewShortcut({ key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true }, customPrefs),
+    'capture',
+  );
+  assert.equal(
+    plateCharacterShortcut({ key: '∏', code: 'KeyP', altKey: true, shiftKey: true }, customPrefs),
+    'compare',
+  );
+  assert.equal(
+    matchesCharacterShortcutRelease('compare', { key: 'Alt' }, customPrefs),
+    true,
+  );
+  assert.equal(
+    matchesCharacterShortcutRelease('compare', { key: 'p', code: 'KeyP' }, customPrefs),
+    true,
+  );
+  assert.equal(
+    matchesCharacterShortcutRelease('compare', { key: 'c', code: 'KeyC' }, customPrefs),
+    false,
+  );
+});
+
+void test('shortcut formatting, aria-keyshortcuts, plate help items, and preference normalization stay synchronized', () => {
+  assert.equal(formatShortcutHint('capture', DEFAULT_SHORTCUT_PREFERENCES), 'S');
+  assert.equal(formatAriaKeyShortcuts('capture', DEFAULT_SHORTCUT_PREFERENCES), 'S');
+  assert.equal(
+    formatShortcutTitle('将当前画面设为起点', 'start', DEFAULT_SHORTCUT_PREFERENCES, '，按关键帧对齐'),
+    '将当前画面设为起点 (I)，按关键帧对齐',
+  );
+
+  const disabled: ShortcutPreferences = {
+    mode: 'disabled',
+    modifierPreset: 'alt+shift',
+    customBindings: {},
+  };
+  assert.equal(formatShortcutHint('capture', disabled), null);
+  assert.equal(formatAriaKeyShortcuts('capture', disabled), undefined);
+  assert.equal(formatAriaKeyShortcuts('zoom-in', disabled), undefined);
+  assert.equal(
+    formatShortcutTitle('将当前画面设为起点', 'start', disabled, '，按关键帧对齐'),
+    '将当前画面设为起点，按关键帧对齐',
+  );
+
+  const disabledItems = plateShortcutHelpItems(disabled);
+  assert.equal(disabledItems.find((i) => i.id === 'compare')?.keys, '已关闭');
+  assert.equal(disabledItems.find((i) => i.id === 'zoom')?.keys, '已关闭');
+  assert.equal(disabledItems.find((i) => i.id === 'space')?.keys, 'Space');
+
+  const modifierPrefs: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'ctrl+shift',
+    customBindings: {
+      capture: { key: 'k', code: 'KeyK', alt: true, shift: true },
+    },
+  };
+  assert.equal(formatShortcutHint('capture', modifierPrefs), 'Alt+Shift+K');
+  assert.equal(formatAriaKeyShortcuts('capture', modifierPrefs), 'Alt+Shift+K');
+  assert.equal(formatShortcutHint('start', modifierPrefs), 'Ctrl+Shift+I');
+  assert.equal(formatAriaKeyShortcuts('start', modifierPrefs), 'Control+Shift+I');
+
+  const modifierItems = plateShortcutHelpItems(modifierPrefs);
+  assert.equal(modifierItems.find((i) => i.id === 'compare')?.keys, 'Ctrl+Shift+C');
+  assert.equal(
+    modifierItems.find((i) => i.id === 'tools')?.keys,
+    'Ctrl+Shift+V / Ctrl+Shift+H',
+  );
+
+  const normalized = normalizeShortcutPreferences({
+    mode: 'modifier',
+    modifierPreset: 'ctrl+shift',
+    customBindings: {
+      capture: { key: 'k', code: 'KeyK', alt: true, shift: true },
+      start: { key: 'i', code: 'KeyI' }, // invalid: no modifier, must be dropped
+      'focus-selection': { key: 'f', code: 'KeyF', alt: true }, // invalid: Alt+F menu conflict, must be dropped
+    },
+  });
+  assert.equal(normalized.mode, 'modifier');
+  assert.equal(normalized.modifierPreset, 'ctrl+shift');
+  assert.deepEqual(normalized.customBindings, {
+    capture: { key: 'k', code: 'KeyK', alt: true, shift: true },
+  });
 });
