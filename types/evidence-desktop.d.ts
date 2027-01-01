@@ -5,6 +5,7 @@ import type {
   ReviewDraft,
 } from '@/lib/review/recovery';
 import type { NativeReviewBridge } from '@/lib/review/mygo-native-player';
+import type { ShortcutPreferences } from '@/lib/review/shortcuts';
 
 export interface AppUpdateState {
   currentVersion: string;
@@ -55,10 +56,12 @@ export interface EvidenceDesktopApi {
   getPreferences: () => Promise<{
     directory?: string;
     timeOffsetSeconds?: number;
+    shortcuts?: ShortcutPreferences;
   } | null>;
   setPreferences: (value: {
     directory?: string;
     timeOffsetSeconds?: number;
+    shortcuts?: ShortcutPreferences;
   }) => Promise<unknown>;
   notifyExport: (value: {success: boolean; label: string}) => Promise<boolean>;
   revealExportFolder: (path: string) => Promise<void>;

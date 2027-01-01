@@ -32,6 +32,12 @@ import { videoTimeAt } from '@/lib/media/video-timeline';
 import { displayedFrameTime } from '@/lib/review/frame-step';
 import { loadVideoFrameOffsets } from '@/lib/review/frame-timeline-client';
 import { KeyHint } from './key-hint';
+import { useShortcutPreferences } from './shortcut-settings-popover';
+import {
+  formatAriaKeyShortcuts,
+  formatShortcutHint,
+  formatShortcutTitle,
+} from '@/lib/review/shortcuts';
 import { ZoomableImage } from './zoomable-image';
 import { useSlidingIndicator } from '@/hooks/use-sliding-indicator';
 import {
@@ -62,6 +68,9 @@ export function FrameCaptureAction({
   onRoleChange: (role: EvidenceRole) => void;
   onCapture: (role: EvidenceRole) => void;
 }) {
+  const { preferences } = useShortcutPreferences();
+  const captureHint = formatShortcutHint('capture', preferences);
+  const captureAria = formatAriaKeyShortcuts('capture', preferences);
   return (
     <fieldset
       className="ml-auto flex shrink-0 items-center gap-1"
@@ -72,11 +81,15 @@ export function FrameCaptureAction({
         variant="outline"
         disabled={!ready}
         onClick={() => onCapture(role)}
-        title={`截取完整原帧，替换${labels[role]}`}
-        aria-keyshortcuts="S"
+        title={formatShortcutTitle(
+          `截取完整原帧，替换${labels[role]}`,
+          'capture',
+          preferences,
+        )}
+        aria-keyshortcuts={captureAria}
       >
         <Camera />
-        截图 <KeyHint>S</KeyHint>
+        截图 <KeyHint>{captureHint}</KeyHint>
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger
