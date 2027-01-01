@@ -14,6 +14,7 @@ import {
   Settings2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { StatusIndicator } from '@/components/ui/status-indicator';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -115,11 +116,11 @@ export function PluginSignalChain({
                       <Icon className="size-3.5 shrink-0" />
                       <span className="truncate font-medium">{node.title}</span>
                     </button>
-                    <span
+                    <StatusIndicator
                       className="mygo-pedal-led"
                       data-led={node.led}
                       title={statusText}
-                      aria-label={`${node.title}：${statusText}`}
+                      label={`${node.title}：${statusText}`}
                     />
                   </div>
 

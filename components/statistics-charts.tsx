@@ -116,7 +116,7 @@ export function GroupList({
   onActive?: (key: string | null) => void;
 }) {
   return (
-    <div className="atlas-ranking" aria-label="完整分类及案件入口">
+    <div className="atlas-ranking" role="group" aria-label="完整分类及案件入口">
       {items.map((g, i) => (
         <Button
           key={g.key}

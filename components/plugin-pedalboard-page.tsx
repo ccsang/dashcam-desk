@@ -30,6 +30,7 @@ import { Switch } from '@/components/ui/switch';
 import {
   Tooltip,
   TooltipContent,
+  TooltipInfoTrigger,
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
@@ -203,32 +204,24 @@ function PluginMetaIcons({
       ) : null}
       {showNetwork ? (
         <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                className="chain-meta-icon"
-                aria-label={formatPluginNetworkScope(entry)}
-              />
-            }
+          <TooltipInfoTrigger
+            className="chain-meta-icon"
+            label={formatPluginNetworkScope(entry)}
           >
             <Globe className="size-3.5" aria-hidden="true" />
-          </TooltipTrigger>
+          </TooltipInfoTrigger>
           <TooltipContent>{formatPluginNetworkScope(entry)}</TooltipContent>
         </Tooltip>
       ) : null}
       {showTransport ? (
         <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                className="chain-meta-icon"
-                data-tone="accent"
-                aria-label="含自动提交通道"
-              />
-            }
+          <TooltipInfoTrigger
+            className="chain-meta-icon"
+            data-tone="accent"
+            label="含自动提交通道"
           >
             <Send className="size-3" aria-hidden="true" />
-          </TooltipTrigger>
+          </TooltipInfoTrigger>
           <TooltipContent>含自动提交通道</TooltipContent>
         </Tooltip>
       ) : null}
@@ -504,14 +497,14 @@ export function PluginPedalboardPage({
         <div className="chain-canvas">
           <div className="chain-rail-stage">
             <Tooltip>
-              <TooltipTrigger
-                render={
-                  <div className="chain-endpoint" data-side="in">
-                    <HardDrive className="size-4 text-muted-foreground" aria-hidden="true" />
-                    <span className="chain-endpoint-label">原片</span>
-                  </div>
-                }
-              />
+              <TooltipInfoTrigger
+                className="chain-endpoint"
+                data-side="in"
+                label="原片：行车记录仪原片只读接入"
+              >
+                <HardDrive className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span className="chain-endpoint-label">原片</span>
+              </TooltipInfoTrigger>
               <TooltipContent side="bottom">行车记录仪原片只读接入</TooltipContent>
             </Tooltip>
 
@@ -594,14 +587,10 @@ export function PluginPedalboardPage({
                           </Tooltip>
                         ) : (
                           <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <span
-                                  className="chain-dot"
-                                  data-led={node.led}
-                                  aria-label={`${node.title}：${statusText}`}
-                                />
-                              }
+                            <TooltipInfoTrigger
+                              className="chain-dot"
+                              data-led={node.led}
+                              label={`${node.title}：${statusText}`}
                             />
                             <TooltipContent side="top">{statusText}</TooltipContent>
                           </Tooltip>
@@ -615,54 +604,54 @@ export function PluginPedalboardPage({
                             <button
                               type="button"
                               className="chain-module-body"
-                              aria-label={`${node.title}：${primaryName}`}
                               aria-pressed={isSelected}
                               onClick={() => selectPoint(node.point)}
-                            />
-                          }
-                        >
-                          <div className="chain-module-readout">
-                            <div className="chain-readout-name">{primaryName}</div>
-                            {node.led === 'pending' ? (
-                              <span className="chain-status-pill" data-led="pending">
-                                <KeyRound className="size-2.5" aria-hidden="true" />
-                                <span>填 Key</span>
-                              </span>
-                            ) : node.led === 'error' ? (
-                              <span className="chain-status-pill" data-led="error">
-                                <AlertCircle className="size-2.5" aria-hidden="true" />
-                                <span>异常</span>
-                              </span>
-                            ) : null}
-                          </div>
+                            >
+                              <span className="sr-only">{node.title}：</span>
+                              <div className="chain-module-readout">
+                                <div className="chain-readout-name">{primaryName}</div>
+                                {node.led === 'pending' ? (
+                                  <span className="chain-status-pill" data-led="pending">
+                                    <KeyRound className="size-2.5" aria-hidden="true" />
+                                    <span>填 Key</span>
+                                  </span>
+                                ) : node.led === 'error' ? (
+                                  <span className="chain-status-pill" data-led="error">
+                                    <AlertCircle className="size-2.5" aria-hidden="true" />
+                                    <span>异常</span>
+                                  </span>
+                                ) : null}
+                              </div>
 
-                          <div
-                            className="chain-pip-bar"
-                            data-cascade={isMultiActivePriority ? 'true' : undefined}
-                            aria-hidden="true"
-                          >
-                            {visiblePips.map((item) => {
-                              const isItemPrimary = node.primary?.id === item.id;
-                              const isItemEnabled =
-                                item.enabled &&
-                                item.status !== 'disabled' &&
-                                !isEntryUnavailable(item);
-                              const pipState = isItemPrimary
-                                ? 'primary'
-                                : isItemEnabled
-                                  ? 'enabled'
-                                  : 'disabled';
-                              return (
-                                <span
-                                  key={item.id}
-                                  className="chain-pip"
-                                  data-state={pipState}
-                                />
-                              );
-                            })}
-                            {hasMorePips ? <span className="chain-pip-more">+</span> : null}
-                          </div>
-                        </TooltipTrigger>
+                              <div
+                                className="chain-pip-bar"
+                                data-cascade={isMultiActivePriority ? 'true' : undefined}
+                                aria-hidden="true"
+                              >
+                                {visiblePips.map((item) => {
+                                  const isItemPrimary = node.primary?.id === item.id;
+                                  const isItemEnabled =
+                                    item.enabled &&
+                                    item.status !== 'disabled' &&
+                                    !isEntryUnavailable(item);
+                                  const pipState = isItemPrimary
+                                    ? 'primary'
+                                    : isItemEnabled
+                                      ? 'enabled'
+                                      : 'disabled';
+                                  return (
+                                    <span
+                                      key={item.id}
+                                      className="chain-pip"
+                                      data-state={pipState}
+                                    />
+                                  );
+                                })}
+                                {hasMorePips ? <span className="chain-pip-more">+</span> : null}
+                              </div>
+                            </button>
+                          }
+                        />
                         <TooltipContent side="bottom" className="max-w-[260px] flex-col items-start gap-1">
                           <div className="font-medium">{node.title}</div>
                           <div className="opacity-85">{node.description}</div>
@@ -689,14 +678,14 @@ export function PluginPedalboardPage({
             </ol>
 
             <Tooltip>
-              <TooltipTrigger
-                render={
-                  <div className="chain-endpoint" data-side="out">
-                    <PackageCheck className="size-4 text-muted-foreground" aria-hidden="true" />
-                    <span className="chain-endpoint-label">成品</span>
-                  </div>
-                }
-              />
+              <TooltipInfoTrigger
+                className="chain-endpoint"
+                data-side="out"
+                label="成品：输出完整证据包与提交材料"
+              >
+                <PackageCheck className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span className="chain-endpoint-label">成品</span>
+              </TooltipInfoTrigger>
               <TooltipContent side="bottom">输出完整证据包与提交材料</TooltipContent>
             </Tooltip>
           </div>
@@ -963,16 +952,12 @@ export function PluginPedalboardPage({
                           {!isSingle ? (
                             candidate.fixed ? (
                               <Tooltip>
-                                <TooltipTrigger
-                                  render={
-                                    <span
-                                      className="chain-lock-icon"
-                                      aria-label="核心内置模块，保持常驻"
-                                    />
-                                  }
+                                <TooltipInfoTrigger
+                                  className="chain-lock-icon"
+                                  label="核心内置模块，保持常驻"
                                 >
                                   <Lock className="size-3.5" aria-hidden="true" />
-                                </TooltipTrigger>
+                                </TooltipInfoTrigger>
                                 <TooltipContent>核心内置模块，保持常驻</TooltipContent>
                               </Tooltip>
                             ) : (
