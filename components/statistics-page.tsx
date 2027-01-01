@@ -198,12 +198,13 @@ export default function StatisticsPage({
               <Button
                 variant="ghost"
                 className="atlas-metric"
-                aria-label={`查看${visible.total}起已举报案件`}
                 onClick={() => filter('outcome', 'all', '已举报案件')}
               >
+                <span className="sr-only">查看</span>
                 <strong className="atlas-hero-number">
                   {visible.total.toLocaleString()}
                 </strong>
+                <span className="sr-only">起已举报案件</span>
               </Button>
               <div>
                 <p>{month === 'all' ? '累计举报' : `${monthTitle}举报`}</p>
@@ -244,10 +245,11 @@ export default function StatisticsPage({
                     variant="ghost"
                     className="atlas-metric"
                     onClick={() => filter('outcome', g.key, g.label)}
-                    aria-label={`查看${g.count}起${g.label}案件`}
                   >
+                    <span className="sr-only">查看</span>
                     <strong style={{ color: g.color }}>{g.count}</strong>
                     <span>{g.label}</span>
+                    <span className="sr-only">案件</span>
                   </Button>
                 ))}
               </div>

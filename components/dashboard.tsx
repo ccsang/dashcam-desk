@@ -3327,7 +3327,7 @@ function DashboardContent() {
 
   return (
     <ShortcutPreferencesProvider value={shortcutPreferencesContextValue}>
-    <main className={`desk-app h-dvh overflow-hidden bg-background text-foreground ${mygo ? 'mygo-workspace' : ''}`}>
+    <div className={`desk-app h-dvh overflow-hidden bg-background text-foreground ${mygo ? 'mygo-workspace' : ''}`}>
       {mygo ? <header className="mygo-titlebar">
         <div className="mygo-brand"><Image src="/app-icon.png" width={19} height={19} alt="" unoptimized /> {brandName}</div>
         <nav aria-label="主导航" className="mygo-primary-nav">
@@ -3456,8 +3456,10 @@ function DashboardContent() {
             </nav>
           </aside> : null}
 
-          <section
-            className={`desk-content min-h-0 min-w-0 p-4 lg:p-5 ${desktopView === 'exports' ? 'flex flex-col overflow-hidden [&>div]:shrink-0' : desktopView==='submissions' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}
+          <main
+            id={selectedMatch ? undefined : 'main-content'}
+            tabIndex={selectedMatch ? undefined : -1}
+            className={`desk-content min-h-0 min-w-0 p-4 focus:outline-none lg:p-5 ${desktopView === 'exports' ? 'flex flex-col overflow-hidden [&>div]:shrink-0' : desktopView==='submissions' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}
           >
             <div
               className={`${(desktopView === 'exports' && (historyDetailOpen || mygo)) || desktopView === 'statistics' || desktopView === 'plugins' || desktopView === 'chain' ? 'hidden' : 'flex'} mb-4 items-center justify-between gap-4`}
@@ -4028,7 +4030,7 @@ function DashboardContent() {
                 }}
               />
             ) : null}
-          </section>
+          </main>
         </div>
       </div>
       <OnboardingWizard
@@ -4051,7 +4053,9 @@ function DashboardContent() {
         }}
       />
       {selectedMatch ? (
-        <section
+        <main
+          id="main-content"
+          tabIndex={-1}
           aria-label="事件研判"
           onFocusCapture={(e) => {
             const input = e.target as HTMLInputElement;
@@ -4071,7 +4075,7 @@ function DashboardContent() {
                 editMethod:'typing',
               });
           }}
-          className="review-workspace flex h-dvh flex-col overflow-hidden bg-background text-foreground"
+          className="review-workspace flex h-dvh flex-col overflow-hidden bg-background text-foreground focus:outline-none"
         >
           {selectedEvent && selectedMatch ? (
             <>
@@ -4359,13 +4363,13 @@ function DashboardContent() {
                     }}
                   />
                 ) : null}
-                <aside
+                <section
                   className={`${workspaceTab === 'export' ? 'hidden' : ''} min-w-0 space-y-4 p-3`}
                   aria-label="案件信息"
                 >
-                  {readiness.some(issue => reviewGroupForIssue(issue.id) === reviewGroup) ? <div aria-label="本栏待补信息" className="flex flex-wrap gap-x-3 gap-y-1 rounded-md bg-amber-50 px-2 py-1.5">
+                  {readiness.some(issue => reviewGroupForIssue(issue.id) === reviewGroup) ? <section aria-label="本栏待补信息" className="flex flex-wrap gap-x-3 gap-y-1 rounded-md bg-amber-50 px-2 py-1.5">
                     {readiness.filter(issue => reviewGroupForIssue(issue.id) === reviewGroup).map(issue => <button key={issue.id} type="button" className="cursor-pointer text-left text-xs text-amber-800 underline underline-offset-2" onClick={() => focusIssue(issue.id)}>{issue.label}</button>)}
-                  </div> : null}
+                  </section> : null}
                   {isAnalyzing && reviewGroup !== 'evidence' ? <TaskFeedback label={analysisActivity.label} startedAt={analysisActivity.startedAt} /> : null}
                   <div id="review-group-evidence" role="tabpanel" aria-labelledby="review-tab-evidence" hidden={reviewGroup !== 'evidence'} className="space-y-4">
                   <section id="case-plate" tabIndex={-1} className="space-y-3">
@@ -4781,9 +4785,9 @@ function DashboardContent() {
                       {saveError}
                     </p>
                   ) : null}
-                </aside>
+                </section>
                 {workspaceTab === 'export' ? (
-                  <aside
+                  <section
                     aria-label="导出与提交"
                     className="min-w-0 space-y-3 p-3"
                   >
@@ -4825,7 +4829,7 @@ function DashboardContent() {
                     {mygo && isHistoricalExport && caseState === 'awaiting_submission' ? (
                       <p className="text-xs text-muted-foreground">切换到最新成品后可提交审核。</p>
                     ) : null}
-                  </aside>
+                  </section>
                 ) : null}
                 </div>
               </div>
@@ -5120,7 +5124,7 @@ function DashboardContent() {
               </footer>
             </>
           ) : null}
-        </section>
+        </main>
       ) : null}
       {mygo ? (
         <Dialog
@@ -5180,7 +5184,7 @@ function DashboardContent() {
           <SubmissionTasks compact initialFilter={attentionCount ? 'attention' : 'all'} initialQuery={tasksCaseQuery} />
         </SheetContent>
       </Sheet> : null}
-    </main>
+    </div>
     </ShortcutPreferencesProvider>
   );
 }

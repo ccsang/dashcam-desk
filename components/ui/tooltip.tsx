@@ -1,8 +1,17 @@
 'use client';
 
+import * as React from 'react';
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip';
 
 import { cn } from '@/lib/utils';
+
+type TooltipInfoTriggerProps = Omit<
+  React.ComponentPropsWithoutRef<'button'>,
+  'aria-label' | 'type'
+> & {
+  label: string;
+  [key: `data-${string}`]: string | number | boolean | undefined;
+};
 
 function TooltipProvider({
   delay = 0,
@@ -23,6 +32,32 @@ function Tooltip({ ...props }: TooltipPrimitive.Root.Props) {
 
 function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
   return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
+}
+
+function TooltipInfoTrigger({
+  label,
+  className,
+  children,
+  ...props
+}: TooltipInfoTriggerProps) {
+  return (
+    <TooltipPrimitive.Trigger
+      data-slot="tooltip-info-trigger"
+      render={
+        <button
+          type="button"
+          aria-label={label}
+          className={cn(
+            'm-0 appearance-none border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+            className,
+          )}
+          {...props}
+        />
+      }
+    >
+      {children}
+    </TooltipPrimitive.Trigger>
+  );
 }
 
 function TooltipContent({
@@ -63,4 +98,10 @@ function TooltipContent({
   );
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider };
+export {
+  Tooltip,
+  TooltipTrigger,
+  TooltipInfoTrigger,
+  TooltipContent,
+  TooltipProvider,
+};

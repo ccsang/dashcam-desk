@@ -27,6 +27,7 @@ import {
 } from './ui/dialog';
 import { Button } from './ui/button';
 import { Slider } from './ui/slider';
+import { StatusIndicator } from './ui/status-indicator';
 import {
   ShortcutSettingsPopover,
   useShortcutPreferences,
@@ -975,9 +976,9 @@ export function PlateRegionDialog({
               <Moon className="size-3.5" />
               <span>{darkMode === 'auto' ? '夜视：自动' : darkMode === 'on' ? '夜视：开' : '夜视：关'}</span>
               {autoDarkActive && (
-                <span
-                  aria-label="已自动启用夜视提亮"
-                  className="size-1.5 rounded-full bg-amber-400"
+                <StatusIndicator
+                  label="已自动启用夜视提亮"
+                  className="size-1.5 bg-amber-400"
                 />
               )}
             </Button>
