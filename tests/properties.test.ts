@@ -938,8 +938,8 @@ void describe('plugin manifest, lifecycle state machine, and submission lock inv
       fc.property(verArb, verArb, verArb, (a, b, c) => {
         assert.equal(compareVersions(a, a), 0);
         assert.equal(
-          Math.sign(compareVersions(a, b)),
-          -Math.sign(compareVersions(b, a)),
+          Math.sign(compareVersions(a, b)) + Math.sign(compareVersions(b, a)),
+          0,
         );
         if (compareVersions(a, b) <= 0 && compareVersions(b, c) <= 0) {
           assert.ok(compareVersions(a, c) <= 0);
