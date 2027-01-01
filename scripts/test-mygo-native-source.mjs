@@ -113,22 +113,24 @@ try {
     await expectStatus(lookup({ ...identity, fingerprint: 'A'.repeat(43) }), 409, 'stale fingerprint');
 
     const stream = origin + indexed.streamUrl + '?source=' + identity.fingerprint;
-    const range = await fetch(stream, { headers: { Range: 'bytes=0-31' } });
+    const unauthStream = await expectStatus(fetch(stream), 403, 'fallback stream without desktop session');
+    assert.equal(unauthStream.error.code, 'mygo_session_required');
+    const range = await fetch(stream, { headers: { ...sessionHeaders, Range: 'bytes=0-31' } });
     assert.equal(range.status, 206);
     assert.equal((await range.arrayBuffer()).byteLength, 32);
-    assert.equal((await fetch(stream, { method: 'HEAD' })).headers.get('Content-Length'), String(info.size));
-    await expectStatus(fetch(origin + indexed.streamUrl + '?source=stale'), 409, 'wrong fallback fingerprint');
+    assert.equal((await fetch(stream, { method: 'HEAD', headers: sessionHeaders })).headers.get('Content-Length'), String(info.size));
+    await expectStatus(fetch(origin + indexed.streamUrl + '?source=stale', { headers: sessionHeaders }), 409, 'wrong fallback fingerprint');
 
     await rename(source, source + '-moved');
     await expectStatus(lookup(), 409, 'missing source');
     await symlink(source + '-moved', source);
     await expectStatus(lookup(), 409, 'linked parent directory');
-    await expectStatus(fetch(stream), 403, 'fallback with linked parent directory');
+    await expectStatus(fetch(stream, { headers: sessionHeaders }), 403, 'fallback with linked parent directory');
     await rm(source);
     await rename(source + '-moved', source);
     await appendFile(video, 'changed');
     await expectStatus(lookup(), 409, 'changed file');
-    await expectStatus(fetch(stream), 409, 'changed fallback file');
+    await expectStatus(fetch(stream, { headers: sessionHeaders }), 409, 'changed fallback file');
   });
 
   await withServer('test', { ACCIDANT_TEST_ROOT: profile }, origin =>

@@ -300,7 +300,7 @@
   --accent-foreground: #005bbf;
   --destructive: #b74232;
   --border: #dfe2e7;
-  --input: #d1d5db;
+  --input: #767c87;
   --ring: #007aff;
   --chart-1: #007aff;
   --chart-2: #769783;
@@ -625,12 +625,14 @@
   .review-toolbar > div { flex-wrap: wrap; }
   .review-toolbar output { margin-left: auto; }
   .case-status-filter { width: 128px; }
+  .review-actionbar > div:last-child > [data-slot='button'] { min-width: 0; max-width: 100%; }
+  .review-actionbar select { min-width: 0; max-width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   .desk-app *, .desk-app *::before, .desk-app *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 @media (prefers-contrast: more) {
-  .desk-app { --border: #92929b; --input: #73737d; --muted-foreground: #44444d; }
+  .desk-app { --border: #92929b; --input: #4b505c; --muted-foreground: #44444d; }
   .review-group-tabs, .case-table { border-color: var(--border); }
   .review-group-tab[aria-selected='true'] { outline: 1px solid var(--foreground); }
 }

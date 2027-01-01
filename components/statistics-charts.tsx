@@ -20,13 +20,13 @@ export type OpenStatistic = (
 ) => void;
 export const inkPalette = [
   '#345e54',
-  '#ca8146',
-  '#718cad',
-  '#807668',
-  '#8a6b83',
-  '#607e76',
-  '#97733e',
-  '#597b92',
+  '#9a5219',
+  '#3b5f82',
+  '#665d50',
+  '#6f4d68',
+  '#3f665c',
+  '#7c5922',
+  '#385e78',
 ];
 export function colorFor(key: string) {
   const known: Record<string, string> = {

@@ -27,6 +27,8 @@ body:has(.mygo-workspace),
 }
 
 .mygo-workspace {
+  display: flex;
+  flex-direction: column;
   --background: var(--mygo-canvas);
   --card: var(--mygo-surface);
   --foreground: var(--mygo-text);
@@ -40,7 +42,9 @@ body:has(.mygo-workspace),
 .mygo-titlebar {
   --app-region: drag;
   display: grid;
-  height: var(--mygo-nav-height);
+  flex: none;
+  min-height: var(--mygo-nav-height);
+  height: auto;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 12px;
@@ -69,7 +73,7 @@ body:has(.mygo-workspace),
 .mygo-status-dot[data-tone='attention'] { background: #b96a11; }
 .mygo-status-dot[data-tone='running'] { background: #5270c6; }
 .mygo-status-dot[data-tone='success'] { background: #278052; }
-.mygo-desktop-body, .mygo-workspace .review-workspace { height: var(--mygo-body-height); }
+.mygo-desktop-body, .mygo-workspace .review-workspace { flex: 1 1 0; min-height: 0; height: auto; }
 .mygo-desktop-grid { display: grid; height: 100%; grid-template-rows: minmax(0, 1fr); }
 .mygo-workspace .desk-content, .mygo-workspace .review-toolbar, .mygo-workspace .review-actionbar { background: var(--mygo-canvas); }
 .mygo-library-note { width: 100%; margin: 0 0 12px; color: var(--mygo-secondary); }
@@ -484,8 +488,8 @@ body:has(.mygo-workspace),
 .mygo-export-version { padding-bottom: 8px; border-bottom: 1px solid var(--mygo-hairline); }
 .mygo-submission-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .mygo-submission-status[data-tone='attention'] { color: #875115; }
-.mygo-workspace .review-actionbar { height: 48px; padding-inline: 16px; }
-.mygo-workspace .review-actionbar select { max-width: 176px; }
+.mygo-workspace .review-actionbar { min-height: 48px; height: auto; padding-inline: 16px; }
+.mygo-workspace .review-actionbar select { min-width: 0; max-width: min(176px, 100%); }
 
 .mygo-task-sheet {
   width: min(490px, 100vw);
@@ -580,6 +584,32 @@ body:has(.mygo-workspace) [data-slot='sheet-overlay'] {
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .mygo-pedal:hover { border-color: #c5c9d4; }
+@media (max-width: 899px) {
+  .mygo-signal-chain {
+    overflow-x: visible;
+  }
+  .mygo-signal-rack {
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+    gap: 10px;
+  }
+  .mygo-signal-nodes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    align-items: stretch;
+    gap: 10px;
+  }
+  .mygo-signal-cable {
+    display: none;
+  }
+  .mygo-signal-terminal {
+    align-self: flex-start;
+  }
+  .mygo-pedal {
+    min-width: 0;
+  }
+}
 .mygo-pedal[data-selected='true'] {
   border-color: var(--mygo-text);
   box-shadow: 0 0 0 1px var(--mygo-text);
@@ -1073,7 +1103,7 @@ button.chain-health-badge:focus-visible {
 }
 
 .chain-module[data-led="bypass"] .chain-readout-name {
-  color: #7b8190;
+  color: #595f6d;
   font-weight: 500;
 }
 
@@ -1671,6 +1701,16 @@ button.chain-health-badge:focus-visible {
   }
 }
 
+@container (max-width: 640px) {
+  .chain-node-row {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 10px;
+  }
+  .chain-module {
+    min-inline-size: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chain-connector[data-tone="active"] .chain-wire-signal[data-animated="true"] {
     animation: none;
@@ -1683,6 +1723,34 @@ button.chain-health-badge:focus-visible {
 }
 
 @media (max-width: 1023px) {
+  .mygo-titlebar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    gap: 6px 8px;
+    padding: 6px 12px;
+  }
+  .mygo-brand {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .mygo-title-actions {
+    grid-column: 2;
+    grid-row: 1;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .mygo-primary-nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-wrap: wrap;
+    justify-self: stretch;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+  .mygo-primary-nav button {
+    padding-inline: 8px;
+  }
   .mygo-workspace .review-columns { padding-inline: 10px; gap: 8px; }
   .mygo-workspace .review-video-viewport[data-compact='true']:not([data-fullscreen='true']) { max-height: none; min-height: 145px; }
 }

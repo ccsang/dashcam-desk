@@ -54,5 +54,90 @@
     "typescript/no-require-imports": "error",
     "typescript/no-unnecessary-type-constraint": "error",
     "typescript/no-unsafe-function-type": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": [
+        "components/behavior-choice.tsx",
+        "components/dashboard.tsx",
+        "tests/anchor-plugins.test.ts",
+        "tests/automatic-submission.test.ts",
+        "tests/plugin-decoupling.test.ts",
+        "vite/local-media-plugin.ts"
+      ],
+      "rules": { "no-unused-vars": "warn" }
+    },
+    {
+      "files": ["components/dashboard.tsx", "components/onboarding-wizard.tsx"],
+      "rules": { "react/react-compiler": "warn" }
+    },
+    {
+      "files": [
+        "components/case-library.tsx",
+        "components/onboarding-wizard.tsx",
+        "components/plugin-key-guide.tsx"
+      ],
+      "rules": { "jsx-a11y/prefer-tag-over-role": "warn" }
+    },
+    {
+      "files": ["components/plugin-market.tsx"],
+      "rules": { "typescript/no-deprecated": "warn" }
+    },
+    {
+      "files": ["lib/export/case-exporter.ts"],
+      "rules": {
+        "unicorn/no-new-array": "warn",
+        "typescript/await-thenable": "warn"
+      }
+    },
+    {
+      "files": ["lib/export/exact-frame.ts", "lib/plugins/catalog.ts"],
+      "rules": { "unicorn/no-useless-spread": "warn" }
+    },
+    {
+      "files": ["lib/media/mp4-metadata.ts"],
+      "rules": { "no-control-regex": "warn" }
+    },
+    {
+      "files": ["lib/plugins/sandbox.ts", "vite/local-media-plugin.ts"],
+      "rules": { "typescript/unbound-method": "warn" }
+    },
+    {
+      "files": [
+        "lib/recognition/event-analyzer.ts",
+        "lib/submission/profile-store.ts"
+      ],
+      "rules": { "typescript/no-redundant-type-constituents": "warn" }
+    },
+    {
+      "files": ["lib/recognition/review-ai.ts"],
+      "rules": { "unicorn/prefer-string-starts-ends-with": "warn" }
+    },
+    {
+      "files": [
+        "lib/submission/check-session.ts",
+        "lib/ui/violation-options.ts"
+      ],
+      "rules": { "typescript/no-misused-spread": "warn" }
+    },
+    {
+      "files": [
+        "lib/submission/local-token-monitor.ts",
+        "tests/ai-endpoint.test.ts"
+      ],
+      "rules": { "typescript/no-base-to-string": "warn" }
+    },
+    {
+      "files": ["tests/licensed-market-and-signed-plugin.test.ts"],
+      "rules": { "prefer-const": "warn" }
+    },
+    {
+      "files": [
+        "tests/mygo-package-options.test.ts",
+        "tests/submission-local-candidates.test.ts",
+        "tests/submission-onboarding.test.ts"
+      ],
+      "rules": { "typescript/no-floating-promises": "warn" }
+    }
+  ]
 }

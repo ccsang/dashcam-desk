@@ -18,6 +18,12 @@ import { statisticsService } from '../lib/statistics/server.ts';
 import { statisticsCaseIds, validStatisticsMonth, type StatisticsDimension } from '../lib/statistics/model.ts';
 import {ManualArchiveQueue, type ManualArchiveTarget} from '../lib/history/archive-queue.ts';
 import { assertDesktopTestPath, DesktopTestAccessError, isDesktopTest } from '../lib/runtime/desktop-test.ts';
+import {
+  constantTimeTokenEquals,
+  hasValidDesktopToken,
+  isLocalApiSessionAllowed,
+  MYGO_SESSION_REQUIRED_BODY,
+} from '../lib/runtime/local-api-auth.ts';
 import { cleanupExpiredExports, exportSourceDirectories, migrateExports, type TransferProgress } from '../lib/storage/export-settings.ts';
 import { archiveSourceDirectories, changeArchiveSettings, cleanupExpiredArchives } from '../lib/storage/archive-settings.ts';
 import { viewSubmissionToken } from '../lib/submission/token-view.ts';
@@ -38,7 +44,7 @@ import {
   loginEntry,
 } from '../lib/submission/transport-capture.ts';
 import {sendScheduledSubmissionNotice} from '../lib/submission/desktop-notice.ts';
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readViolationCatalog, parseViolationCatalog, serializeViolationCatalog, violationCatalogKey } from '../lib/review/violation-catalog.ts';
 import { LocalTokenMonitor } from '../lib/submission/local-token-monitor.ts';
 import {LocalSubmissionProfileStore} from '../lib/submission/profile-store.ts';
@@ -1250,19 +1256,12 @@ export function installRoutes(
     const method = request.method?.toUpperCase() ?? 'GET';
     const observation = observeLocalService(method,url.pathname,response);
     const path = url.pathname;
-    const pluginBusinessOperation = /^\/api\/local\/(imports\/probe|scan|location(?:\/.*)?|plate-region|recognize-plate-range|analyze-event|submission-queue(?:\/.*)?)$/u.test(path);
-    if (plugins && method !== 'GET' && method !== 'HEAD' && pluginBusinessOperation &&
-      (!options.webSession || !request.headers.cookie?.split(';').some(cookie => cookie.trim() === `mygo_web_session=${options.webSession}`))) {
-      sendJson(response, 403, {error: {code:'mygo_session_required', message:'请在当前证据台桌面窗口操作。'}});
-      return;
-    }
     if (path === '/api/local/desktop/mygo-native-source') {
       const token = options.mygoNativePlayerToken;
       const supplied = request.headers['x-accidant-mygo-native-token'];
-      const suppliedBytes = typeof supplied === 'string' ? Buffer.from(supplied) : Buffer.alloc(0);
       if (!token || method !== 'POST' || url.search ||
           request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined ||
-          suppliedBytes.length !== Buffer.byteLength(token) || !timingSafeEqual(suppliedBytes, Buffer.from(token))) {
+          !constantTimeTokenEquals(supplied, token)) {
         sendJson(response, 404, { error: { code: 'not_found', message: 'Not found.' } });
         return;
       }
@@ -1299,8 +1298,16 @@ export function installRoutes(
       });
       return;
     }
+    if (!isLocalApiSessionAllowed(request, path, {
+      webSession: options.webSession,
+      desktopToken: options.desktopToken,
+      pluginsActive: Boolean(plugins),
+    })) {
+      sendJson(response, 403, MYGO_SESSION_REQUIRED_BODY);
+      return;
+    }
     if (url.pathname === '/api/local/desktop/amap-settings') {
-      if (!amapSettings || request.headers['x-accidant-desktop-token'] !== options.desktopToken || (method !== 'GET' && method !== 'PUT')) {
+      if (!amapSettings || !hasValidDesktopToken(request, options.desktopToken) || (method !== 'GET' && method !== 'PUT')) {
         sendJson(response, 404, { error: { code: 'not_found', message: 'Not found.' } });
         return;
       }
@@ -1334,7 +1341,7 @@ export function installRoutes(
           ...(catalog ? {catalogSummary: catalog.query()} : {}),
         });
         if (path === '/api/local/plugins' && method === 'GET') return list();
-        if (!options.desktopToken || request.headers['x-accidant-desktop-token'] !== options.desktopToken)
+        if (!hasValidDesktopToken(request, options.desktopToken))
           throw new HttpError(403, 'plugin_action_required', '请通过 MyGo 窗口执行此操作。');
         if (catalog && path === '/api/local/plugins/catalog' && method === 'GET') {
           return catalog.query({
@@ -1884,8 +1891,7 @@ export function installRoutes(
       })().then(value=>sendJson(response,200,value),error=>errorResponse(response,error));return;
     }
     if(url.pathname==='/api/local/desktop/export-folder'&&method==='POST') {
-      const suppliedToken=request.headers['x-accidant-desktop-token'];
-      if(!options.desktopToken||suppliedToken!==options.desktopToken){sendJson(response,404,{error:{code:'not_found',message:'Not found.'}});return;}
+      if(!hasValidDesktopToken(request,options.desktopToken)){sendJson(response,404,{error:{code:'not_found',message:'Not found.'}});return;}
       void (async()=>{
         const body=recordBody(await readJsonBody(request)) as {directory?:unknown};
         if(typeof body.directory!=='string'||!isAbsolute(body.directory)||body.directory.length>4096||body.directory.includes('\0'))throw new HttpError(400,'invalid_output','导出文件夹路径无效。');
