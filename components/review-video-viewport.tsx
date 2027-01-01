@@ -3,35 +3,29 @@
 import {
   Pause,
   Play,
-  RotateCcw,
   StepBack,
   StepForward,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import * as React from 'react';
+import { usePanZoomNavigation } from '../hooks/use-pan-zoom-navigation';
+import { formatShortcutHint } from '../lib/review/shortcuts';
 import { featureUsed } from '../lib/telemetry/client';
 import type { ReviewPlayer } from '../lib/review/player';
 import { MyGoReviewPlayer } from '../lib/review/mygo-native-player';
 import {
-  clampReviewVideoPan,
-  clampReviewVideoZoom,
   reviewImageLayout,
   shouldResetViewportTransform,
-  wheelReviewVideoZoom,
-  zoomReviewVideoAt,
-  REVIEW_VIDEO_MAX_ZOOM,
-  REVIEW_VIDEO_MIN_ZOOM,
   type VideoPan,
   type VideoViewportSize,
 } from '../lib/review/video-viewport';
+import { PanZoomToolbar } from './pan-zoom-toolbar';
+import { useShortcutPreferences } from './shortcut-settings-popover';
 import { Button } from './ui/button';
 import { TaskFeedback } from './task-feedback';
 
 const FALLBACK_VIDEO_RATIO = 16 / 9;
 const MAX_VIDEO_HEIGHT_RATIO = 0.48;
 const FULLSCREEN_CONTROL_BAR_HEIGHT = 52;
-const ZOOM_STEP = 0.25;
 
 type SelectedFrame = {src: string; offsetSeconds: number; label: string};
 
@@ -89,7 +83,7 @@ export function ReviewVideoViewport({
   const caseIdentity = eventId ?? '';
   const mediaIdentity = `${caseIdentity}\u0000${sourceKey}\u0000${src ?? ''}\u0000${sourceFingerprint ?? ''}`;
   const viewportRef = React.useRef<HTMLDivElement | null>(null);
-  const stageRef = React.useRef<HTMLDivElement | null>(null);
+  const stageRef = React.useRef<HTMLElement | null>(null);
   const nativeRef = React.useRef<MyGoReviewPlayer | null>(null);
   const desktop = typeof window !== 'undefined' ? window.evidenceDesktop : undefined;
   const nativeBridge = desktop?.shell === 'mygo' ? desktop.nativeReviewPlayer : undefined;
@@ -107,78 +101,60 @@ export function ReviewVideoViewport({
   }, [nativeBridge, playbackSrc, sourceFingerprint, sourceKey, videoRef]);
   const [ratio, setRatio] = React.useState(FALLBACK_VIDEO_RATIO);
   const [frameSize, setFrameSize] = React.useState<FrameSize | null>(null);
-  const [zoom, setZoom] = React.useState(REVIEW_VIDEO_MIN_ZOOM);
-  const [pan, setPan] = React.useState<VideoPan>({x: 0, y: 0});
-  const [isPanning, setIsPanning] = React.useState(false);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [isPlaying, setIsPlaying] = React.useState(false);
   const [mediaState, setMediaState] = React.useState<'loading'|'ready'|'seeking'|'failed'>(playbackSrc?'loading':'failed');
   const [previousCase, setPreviousCase] = React.useState(caseIdentity);
   const [previousMedia, setPreviousMedia] = React.useState(mediaIdentity);
+
+  const { preferences: shortcutPreferences } = useShortcutPreferences();
+  const stageSize = React.useMemo(
+    () => frameSize ?? { width: 0, height: 0 },
+    [frameSize],
+  );
+  const onStagePointerDown = React.useCallback(() => {
+    stageRef.current?.focus({ preventScroll: true });
+  }, []);
+  const nav = usePanZoomNavigation({
+    stageRef,
+    size: stageSize,
+    wheelCapture: true,
+    shortcutPreferences,
+    onStagePointerDown,
+  });
+  const { zoom, pan, isPanning, reset: resetNav, cancelDrag } = nav;
+
   if (previousCase !== caseIdentity) {
     setPreviousCase(caseIdentity);
     setPreviousMedia(mediaIdentity);
     setRatio(FALLBACK_VIDEO_RATIO);
     setMediaState(playbackSrc ? 'loading' : 'failed');
     setIsPlaying(false);
-    setIsPanning(false);
-    if (shouldResetViewportTransform(previousCase, caseIdentity)) {
-      setZoom(REVIEW_VIDEO_MIN_ZOOM);
-      setPan({x: 0, y: 0});
-    }
   } else if (previousMedia !== mediaIdentity) {
     // Keep zoom, pan, and aspect ratio when advancing across relay segments of the same case.
     setPreviousMedia(mediaIdentity);
     setMediaState(playbackSrc ? 'loading' : 'failed');
     setIsPlaying(false);
-    setIsPanning(false);
   }
-  const zoomRef = React.useRef(zoom);
-  const panRef = React.useRef(pan);
-  const dragRef = React.useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    lastX: number;
-    lastY: number;
-    dragging: boolean;
-  } | null>(null);
 
-  const setZoomAndPan = React.useCallback(
-    (nextZoom: number, nextPan: VideoPan = panRef.current) => {
-      const clampedZoom = clampReviewVideoZoom(nextZoom);
-      const size = frameSize ?? {width: 0, height: 0};
-      const clampedPan = clampReviewVideoPan(nextPan, size, clampedZoom);
-      zoomRef.current = clampedZoom;
-      panRef.current = clampedPan;
-      setZoom(clampedZoom);
-      setPan(clampedPan);
-    },
-    [frameSize],
-  );
-
-  const resetTransform = React.useCallback(() => {
-    zoomRef.current = REVIEW_VIDEO_MIN_ZOOM;
-    panRef.current = {x: 0, y: 0};
-    setZoom(REVIEW_VIDEO_MIN_ZOOM);
-    setPan({x: 0, y: 0});
-  }, []);
+  const previousCaseRef = React.useRef(caseIdentity);
+  React.useLayoutEffect(() => {
+    const previous = previousCaseRef.current;
+    previousCaseRef.current = caseIdentity;
+    if (shouldResetViewportTransform(previous, caseIdentity)) {
+      resetNav({ announce: false });
+    }
+  }, [caseIdentity, resetNav]);
 
   React.useLayoutEffect(() => {
-    zoomRef.current = REVIEW_VIDEO_MIN_ZOOM;
-    panRef.current = {x: 0, y: 0};
     if (document.fullscreenElement && document.fullscreenElement === viewportRef.current) {
       void document.exitFullscreen().catch(() => {});
     }
   }, [caseIdentity]);
 
   React.useLayoutEffect(() => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    if (drag && stageRef.current?.hasPointerCapture(drag.pointerId)) {
-      stageRef.current.releasePointerCapture(drag.pointerId);
-    }
-  }, [mediaIdentity]);
+    cancelDrag();
+  }, [mediaIdentity, cancelDrag]);
 
   React.useLayoutEffect(() => {
     if (children) nativeRef.current?.useWebPlayback();
@@ -311,97 +287,6 @@ export function ReviewVideoViewport({
     };
   }, [videoRef, mediaIdentity]);
 
-  React.useEffect(() => {
-    if (!frameSize) return;
-    const clamped = clampReviewVideoPan(panRef.current, frameSize, zoomRef.current);
-    if (clamped.x === panRef.current.x && clamped.y === panRef.current.y) return;
-    panRef.current = clamped;
-    setPan(clamped);
-  }, [frameSize]);
-
-  const changeZoom = React.useCallback(
-    (delta: number) => setZoomAndPan(zoomRef.current + delta),
-    [setZoomAndPan],
-  );
-
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (zoomRef.current <= REVIEW_VIDEO_MIN_ZOOM || event.button !== 0) return;
-    dragRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      lastX: event.clientX,
-      lastY: event.clientY,
-      dragging: false,
-    };
-  };
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-
-    const totalDistance = Math.hypot(
-      event.clientX - drag.startX,
-      event.clientY - drag.startY,
-    );
-    if (!drag.dragging && totalDistance < 4) return;
-
-    if (!drag.dragging) {
-      event.currentTarget.setPointerCapture(event.pointerId);
-      drag.dragging = true;
-      setIsPanning(true);
-    }
-    const deltaX = event.clientX - drag.lastX;
-    const deltaY = event.clientY - drag.lastY;
-    drag.lastX = event.clientX;
-    drag.lastY = event.clientY;
-    const size = frameSize ?? {width: 0, height: 0};
-    const nextPan = clampReviewVideoPan(
-      {x: panRef.current.x + deltaX, y: panRef.current.y + deltaY},
-      size,
-      zoomRef.current,
-    );
-    panRef.current = nextPan;
-    setPan(nextPan);
-    event.preventDefault();
-  };
-
-  const finishPointer = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.dragging && event.currentTarget.hasPointerCapture(event.pointerId))
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    dragRef.current = null;
-    setIsPanning(false);
-  };
-
-  const handleWheel = React.useCallback((event: WheelEvent) => {
-    if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const stage = stageRef.current;
-    if (!stage || !frameSize) return;
-    const rect = stage.getBoundingClientRect();
-    const next = zoomReviewVideoAt(zoomRef.current,
-      wheelReviewVideoZoom(zoomRef.current, event.deltaY, event.deltaMode, frameSize.height, event.ctrlKey || event.metaKey),
-      panRef.current, frameSize,
-      {x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2});
-    setZoomAndPan(next.zoom, next.pan);
-  }, [frameSize, setZoomAndPan]);
-
-  React.useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const options = {capture: true, passive: false} as const;
-    stage.addEventListener('wheel', handleWheel, options);
-    return () => stage.removeEventListener('wheel', handleWheel, options);
-  }, [handleWheel]);
-
-  const handleDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setZoomAndPan(zoomRef.current === REVIEW_VIDEO_MIN_ZOOM ? 2 : REVIEW_VIDEO_MIN_ZOOM);
-  };
-
   const toggleFullscreenPlayback = () => {
     const video = videoRef.current;
     if (!video) return;
@@ -429,7 +314,17 @@ export function ReviewVideoViewport({
     maxWidth: '100%',
   };
   const transform = `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`;
-  const zoomPercent = `${Math.round(zoom * 100)}%`;
+  const zoomInHint = formatShortcutHint('zoom-in', shortcutPreferences);
+  const zoomOutHint = formatShortcutHint('zoom-out', shortcutPreferences);
+  const zoomResetHint = formatShortcutHint('zoom-reset', shortcutPreferences);
+  const stageAriaLabel =
+    zoomInHint && zoomOutHint && zoomResetHint
+      ? `可缩放视频画布，按 ${zoomInHint}/${zoomOutHint} 缩放，放大后按方向键平移，按 ${zoomResetHint} 复位`
+      : '可缩放视频画布，可使用滚轮或工具栏缩放，放大后按方向键平移';
+  const defaultHintText =
+    zoomInHint && zoomOutHint && zoomResetHint
+      ? `滚轮/${zoomInHint}${zoomOutHint} 缩放 · 拖动或方向键平移 · ${zoomResetHint} 复位`
+      : '滚轮缩放 · 拖动或方向键平移';
 
   return (
     <div
@@ -451,18 +346,14 @@ export function ReviewVideoViewport({
         className="relative shrink-0 self-center overflow-hidden bg-black"
         style={frameStyle}
       >
-        <div
+        <section
           ref={stageRef}
-          className={`absolute inset-0 ${zoom > 1 ? `touch-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}` : ''}`}
-          onPointerDown={(event) => {
-            viewportRef.current?.focus({ preventScroll: true });
-            handlePointerDown(event);
-          }}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishPointer}
-          onPointerCancel={finishPointer}
-          onLostPointerCapture={finishPointer}
-          onDoubleClick={handleDoubleClick}
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard-operable pan/zoom stage (WCAG 2.2 SC 2.1.1).
+          tabIndex={0}
+          aria-roledescription="可缩放视频画布"
+          aria-label={stageAriaLabel}
+          className={`absolute inset-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${zoom > 1 ? `touch-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}` : ''}`}
+          {...nav.stageHandlers}
         >
           <div
             className="absolute inset-0 origin-center"
@@ -491,102 +382,76 @@ export function ReviewVideoViewport({
           {children ? <div className="pointer-events-none absolute inset-0 origin-center" style={{transform}}>
             {children}
           </div> : null}
-        </div>
+        </section>
         {mediaState!=='ready'?<div className="pointer-events-none absolute left-3 top-3 rounded-md bg-background/95 p-2 text-foreground">
           <TaskFeedback state={mediaState==='failed'?'error':'working'} label={mediaState==='failed'?'视频读取失败':mediaState==='seeking'?'定位画面':'加载视频画面'} />
         </div>:null}
       </div>
-      <div
-        className="flex min-h-12 w-full items-center gap-1 border-t border-border bg-background px-3 text-foreground sm:px-4 [&_svg]:size-5"
-        role="toolbar"
-        aria-label="视频缩放控制"
-      >
-        {isFullscreen ? (
-          <div
-            className="mr-2 flex items-center gap-1 border-r border-border pr-2"
-          >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-lg"
-              aria-label={isPlaying ? '暂停视频' : '播放视频'}
-              title={isPlaying ? '暂停视频' : '播放视频'}
-              onClick={toggleFullscreenPlayback}
-            >
-              {isPlaying ? (
-                <Pause className="size-5" aria-hidden="true" />
-              ) : (
-                <Play className="size-5" aria-hidden="true" />
-              )}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-lg"
-              aria-label="上一帧"
-              title="暂停并查看上一帧"
-              onClick={() => dispatchFrameStep(-1)}
-            >
-              <StepBack className="size-5" aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-lg"
-              aria-label="下一帧"
-              title="暂停并查看下一帧"
-              onClick={() => dispatchFrameStep(1)}
-            >
-              <StepForward className="size-5" aria-hidden="true" />
-            </Button>
-          </div>
-        ) : null}
-        {!compact || isFullscreen ? <span className="mr-1 text-sm font-medium">画面</span> : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-lg"
-          aria-label="缩小画面"
-          title="缩小画面"
-          disabled={zoom <= REVIEW_VIDEO_MIN_ZOOM}
-          onClick={() => changeZoom(-ZOOM_STEP)}
-        >
-          <ZoomOut className="size-5" aria-hidden="true" />
-        </Button>
-        <span
-          className="min-w-12 px-1 text-center font-mono text-xs tabular-nums"
-          aria-live="polite"
-          aria-label={`当前缩放比例 ${zoomPercent}`}
-        >
-          {zoomPercent}
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-lg"
-          aria-label="放大画面"
-          title="放大画面"
-          disabled={zoom >= REVIEW_VIDEO_MAX_ZOOM}
-          onClick={() => changeZoom(ZOOM_STEP)}
-        >
-          <ZoomIn className="size-5" aria-hidden="true" />
-        </Button>
-        <span className="mx-2 h-6 w-px bg-border" aria-hidden="true" />
-        <Button
-          type="button"
-          variant="ghost"
-          size="default"
-          className="h-9 gap-2 px-2"
-          aria-label="复位画面"
-          title="复位画面"
-          disabled={zoom === REVIEW_VIDEO_MIN_ZOOM && pan.x === 0 && pan.y === 0}
-          onClick={resetTransform}
-        >
-          <RotateCcw className="size-5" aria-hidden="true" />
-          <span>复位</span>
-        </Button>
-        {(!compact || isFullscreen) && actionSlot ? actionSlot : !compact || isFullscreen ? <span className="ml-auto text-xs text-muted-foreground">滚轮缩放 · 拖动查看</span> : null}
-      </div>
+      <PanZoomToolbar
+        ariaLabel="视频缩放控制"
+        subjectLabel="画面"
+        variant="bar"
+        prefixLabel={!compact || isFullscreen ? '画面' : undefined}
+        zoom={zoom}
+        canZoomIn={nav.canZoomIn}
+        canZoomOut={nav.canZoomOut}
+        canReset={nav.canReset}
+        canPan={nav.canPan}
+        announcement={nav.announcement}
+        onZoomIn={nav.zoomIn}
+        onZoomOut={nav.zoomOut}
+        onReset={() => resetNav({ announce: true })}
+        onPan={(direction) => nav.panDirection(direction)}
+        leadingSlot={
+          isFullscreen ? (
+            <div className="mr-2 flex items-center gap-1 border-r border-border pr-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-lg"
+                aria-label={isPlaying ? '暂停视频' : '播放视频'}
+                title={isPlaying ? '暂停视频' : '播放视频'}
+                onClick={toggleFullscreenPlayback}
+              >
+                {isPlaying ? (
+                  <Pause className="size-5" aria-hidden="true" />
+                ) : (
+                  <Play className="size-5" aria-hidden="true" />
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-lg"
+                aria-label="上一帧"
+                title="暂停并查看上一帧"
+                onClick={() => dispatchFrameStep(-1)}
+              >
+                <StepBack className="size-5" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-lg"
+                aria-label="下一帧"
+                title="暂停并查看下一帧"
+                onClick={() => dispatchFrameStep(1)}
+              >
+                <StepForward className="size-5" aria-hidden="true" />
+              </Button>
+            </div>
+          ) : null
+        }
+        trailingSlot={
+          (!compact || isFullscreen) && actionSlot ? (
+            actionSlot
+          ) : !compact || isFullscreen ? (
+            <span className="ml-auto text-xs text-muted-foreground">
+              {defaultHintText}
+            </span>
+          ) : null
+        }
+      />
       {controlSlot ? <div className="w-full">{controlSlot}</div> : null}
     </div>
   );
