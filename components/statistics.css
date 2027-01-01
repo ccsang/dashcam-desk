@@ -1,7 +1,7 @@
 .statistics-atlas {
   --atlas-paper: #fbfaf6;
   --atlas-ink: #172d37;
-  --atlas-muted: #718078;
+  --atlas-muted: #53615a;
   --atlas-line: #dce1db;
   color: var(--atlas-ink);
   background: var(--atlas-paper);
@@ -194,7 +194,7 @@
     filter 140ms !important;
 }
 .atlas-tile:hover {
-  filter: brightness(1.09);
+  filter: brightness(0.92);
 }
 .atlas-tile:focus-visible {
   outline: 3px solid var(--atlas-ink);
@@ -207,7 +207,6 @@
 .atlas-tile-code {
   font-family: ui-monospace, SFMono-Regular, monospace;
   font-size: 10px;
-  opacity: 0.85;
 }
 .atlas-tile-name {
   font-size: clamp(12px, 1.5vw, 20px);
@@ -229,7 +228,6 @@
   font-size: 11px;
   letter-spacing: 0;
   margin-left: 6px;
-  opacity: 0.8;
 }
 .atlas-tile-arrow {
   position: absolute;
@@ -237,7 +235,6 @@
   bottom: 20px;
   width: 24px !important;
   height: 24px !important;
-  opacity: 0.75;
 }
 .atlas-tile-tiny {
   font-size: 12px !important;
@@ -1040,7 +1037,6 @@
 /* Define round 2: reclaim the first viewport and strengthen chart reading. */
 .statistics-atlas {
   padding-top: 20px;
-  --atlas-muted: #62726a;
 }
 .atlas-hero {
   padding-top: 12px;
@@ -1220,7 +1216,7 @@
 .statistics-nav-active,
 .statistics-nav-active:hover {
   background: #e7eefc !important;
-  color: #096bff !important;
+  color: #0055cc !important;
 }
 .atlas-tile-name {
   flex-shrink: 0;
