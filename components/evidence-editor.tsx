@@ -354,7 +354,6 @@ export function EvidenceEditor({
                           src={`${url}&retry=${retry[url] ?? 0}`}
                           alt={`${labels[role]}候选证据图`}
                           className="h-full w-full"
-                          controls={false}
                           onLoad={() => {
                             setLoaded((current) => ({ ...current, [url]: true }));
                             setFailed((current) => ({

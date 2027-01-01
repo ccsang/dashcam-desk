@@ -618,6 +618,40 @@ export function reviewShortcut(
   return null;
 }
 
+export type ViewportZoomShortcut = 'zoom-in' | 'zoom-out' | 'zoom-reset';
+
+const VIEWPORT_ZOOM_ACTIONS: readonly ViewportZoomShortcut[] = [
+  'zoom-in',
+  'zoom-out',
+  'zoom-reset',
+];
+
+/** Resolve zoom/reset shortcuts on a focused viewport stage according to shared shortcut preferences. */
+export function viewportZoomShortcut(
+  input: ShortcutKeyInput,
+  preferences: ShortcutPreferences = DEFAULT_SHORTCUT_PREFERENCES,
+): ViewportZoomShortcut | null {
+  if (
+    preferences.mode === 'disabled' ||
+    input.isComposing ||
+    input.defaultPrevented ||
+    input.editing ||
+    input.overlay ||
+    input.metaKey
+  ) {
+    return null;
+  }
+
+  for (const action of VIEWPORT_ZOOM_ACTIONS) {
+    const binding = resolveShortcutBinding(action, preferences);
+    if (binding && matchesResolvedBinding(input, binding)) {
+      return action;
+    }
+  }
+
+  return null;
+}
+
 /** Resolve plate region dialog character shortcuts according to the shared shortcut preferences. */
 export function plateCharacterShortcut(
   input: ShortcutKeyInput,

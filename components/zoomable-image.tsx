@@ -2,8 +2,10 @@
 /* oxlint-disable next/no-img-element -- Show the original local evidence bytes. */
 import * as React from 'react';
 import { usePanZoomNavigation } from '../hooks/use-pan-zoom-navigation';
+import { formatShortcutHint } from '../lib/review/shortcuts';
 import { reviewImageLayout } from '../lib/review/video-viewport';
 import { PanZoomToolbar } from './pan-zoom-toolbar';
+import { useShortcutPreferences } from './shortcut-settings-popover';
 
 type Props = {
   src: string;
@@ -23,10 +25,11 @@ function ImageViewport({
   src,
   alt,
   className = '',
-  controls = true,
+  controls = false,
   onLoad,
   onError,
 }: Props) {
+  const { preferences: shortcutPreferences } = useShortcutPreferences();
   const root = React.useRef<HTMLDivElement>(null);
   const stage = React.useRef<HTMLDivElement>(null);
   const [ratio, setRatio] = React.useState(16 / 9);
@@ -54,8 +57,18 @@ function ImageViewport({
     size,
     keyboardEnabled: controls,
     stopDoubleClickPropagation: true,
+    shortcutPreferences,
     onStagePointerDown,
   });
+
+  const zoomInHint = formatShortcutHint('zoom-in', shortcutPreferences);
+  const zoomOutHint = formatShortcutHint('zoom-out', shortcutPreferences);
+  const zoomResetHint = formatShortcutHint('zoom-reset', shortcutPreferences);
+  const stageAriaLabel = !controls
+    ? undefined
+    : zoomInHint && zoomOutHint && zoomResetHint
+      ? `${alt}，可缩放图片画布，按 ${zoomInHint}/${zoomOutHint} 缩放，放大后按方向键平移，按 ${zoomResetHint} 复位`
+      : `${alt}，可缩放图片画布，可使用缩放按钮，放大后按方向键平移`;
 
   return (
     <div
@@ -65,14 +78,11 @@ function ImageViewport({
     >
       <div
         ref={stage}
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard-operable pan/zoom stage (WCAG 2.2 SC 2.1.1).
         tabIndex={controls ? 0 : undefined}
-        role={controls ? 'application' : undefined}
+        role={controls ? 'group' : undefined}
         aria-roledescription={controls ? '可缩放图片画布' : undefined}
-        aria-label={
-          controls
-            ? `${alt}，可缩放图片画布，按加减号缩放，放大后按方向键平移，按 0 复位`
-            : undefined
-        }
+        aria-label={stageAriaLabel}
         className={`relative overflow-hidden ${nav.zoom > 1 ? `${nav.isPanning ? 'cursor-grabbing' : 'cursor-grab'} touch-none` : ''} ${controls ? 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring' : ''}`}
         style={
           size.width

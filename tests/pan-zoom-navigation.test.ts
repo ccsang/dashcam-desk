@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 
-import { reviewShortcut } from '../lib/review/shortcuts.ts';
+import {
+  DEFAULT_SHORTCUT_PREFERENCES,
+  reviewShortcut,
+  viewportZoomShortcut,
+  type ShortcutPreferences,
+} from '../lib/review/shortcuts.ts';
 import {
   REVIEW_PAN_SHIFT_STEP_RATIO,
   REVIEW_PAN_STEP_RATIO,
@@ -68,7 +71,6 @@ void test('step-based pan moves by 10% (25% with Shift) and clamps cleanly at ed
     y: 400 * REVIEW_PAN_SHIFT_STEP_RATIO,
   });
 
-  // panBy clamps to bounds.
   assert.deepEqual(
     panReviewVideoBy({ x: 0, y: 0 }, { x: 1000, y: -1000 }, size, 2),
     { x: 300, y: -200 },
@@ -106,7 +108,6 @@ void test('step-based pan moves by 10% (25% with Shift) and clamps cleanly at ed
     atEdge: true,
   });
 
-  // Up and down steps.
   assert.deepEqual(
     panReviewVideoDirection({ x: 0, y: 0 }, 'up', size, 2, false),
     { pan: { x: 0, y: 40 }, moved: true, atEdge: false },
@@ -117,8 +118,7 @@ void test('step-based pan moves by 10% (25% with Shift) and clamps cleanly at ed
   );
 });
 
-void test('keyboard resolution supports zoom/reset/pan and preserves Arrow frame-stepping at 100% zoom', () => {
-  // Zoom and reset work at any zoom level (including Shift + '=' -> '+').
+void test('keyboard resolution supports default zoom/reset/pan and preserves Arrow frame-stepping at 100% zoom', () => {
   assert.deepEqual(resolvePanZoomKeyAction({ key: '+', shiftKey: true, zoom: 1 }), {
     type: 'zoom',
     delta: REVIEW_VIDEO_ZOOM_STEP,
@@ -135,7 +135,7 @@ void test('keyboard resolution supports zoom/reset/pan and preserves Arrow frame
     type: 'reset',
   });
 
-  // Browser zoom shortcuts with Ctrl/Meta/Alt are never intercepted.
+  // In default mode, browser zoom shortcuts with Ctrl/Meta/Alt are never intercepted.
   assert.equal(resolvePanZoomKeyAction({ key: '+', ctrlKey: true, zoom: 2 }), null);
   assert.equal(resolvePanZoomKeyAction({ key: '-', metaKey: true, zoom: 2 }), null);
   assert.equal(resolvePanZoomKeyAction({ key: '0', altKey: true, zoom: 2 }), null);
@@ -180,40 +180,129 @@ void test('keyboard resolution supports zoom/reset/pan and preserves Arrow frame
   );
 });
 
-void test('ZoomableImage defaults controls to true and evidence-editor disables nested controls', () => {
-  const root = join(import.meta.dirname, '..');
-  const zoomableSource = readFileSync(
-    join(root, 'components/zoomable-image.tsx'),
-    'utf8',
+void test('resolvePanZoomKeyAction obeys shared ShortcutPreferences for disable, modifier presets, and custom remaps', () => {
+  const disabled: ShortcutPreferences = {
+    ...DEFAULT_SHORTCUT_PREFERENCES,
+    mode: 'disabled',
+  };
+  for (const key of ['+', '=', '-', '0']) {
+    assert.equal(
+      resolvePanZoomKeyAction({ key, zoom: 2, shortcutPreferences: disabled }),
+      null,
+      `disabled mode must suppress single-character ${key}`,
+    );
+    assert.equal(
+      viewportZoomShortcut({ key }, disabled),
+      null,
+      `viewportZoomShortcut must return null in disabled mode for ${key}`,
+    );
+  }
+  // Non-character Arrow keys still pan when zoomed in disabled mode.
+  assert.deepEqual(
+    resolvePanZoomKeyAction({
+      key: 'ArrowLeft',
+      zoom: 2,
+      shortcutPreferences: disabled,
+    }),
+    { type: 'pan', direction: 'left', large: false },
   );
-  const evidenceEditorSource = readFileSync(
-    join(root, 'components/evidence-editor.tsx'),
-    'utf8',
-  );
-  const videoViewportSource = readFileSync(
-    join(root, 'components/review-video-viewport.tsx'),
-    'utf8',
-  );
-  const toolbarSource = readFileSync(
-    join(root, 'components/pan-zoom-toolbar.tsx'),
-    'utf8',
+  assert.equal(
+    resolvePanZoomKeyAction({
+      key: 'ArrowLeft',
+      zoom: 1,
+      shortcutPreferences: disabled,
+    }),
+    null,
   );
 
-  assert.match(zoomableSource, /controls\s*=\s*true/u);
-  assert.match(zoomableSource, /usePanZoomNavigation/u);
-  assert.match(zoomableSource, /PanZoomToolbar/u);
-  assert.match(zoomableSource, /tabIndex=\{controls \? 0 : undefined\}/u);
+  const altShift: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'alt+shift',
+    customBindings: {},
+  };
+  assert.equal(
+    resolvePanZoomKeyAction({ key: '+', shiftKey: true, zoom: 1, shortcutPreferences: altShift }),
+    null,
+  );
+  assert.equal(
+    resolvePanZoomKeyAction({ key: '-', zoom: 2, shortcutPreferences: altShift }),
+    null,
+  );
+  assert.equal(
+    resolvePanZoomKeyAction({ key: '0', zoom: 2, shortcutPreferences: altShift }),
+    null,
+  );
+  assert.deepEqual(
+    resolvePanZoomKeyAction({
+      key: '±',
+      code: 'Equal',
+      altKey: true,
+      shiftKey: true,
+      zoom: 1,
+      shortcutPreferences: altShift,
+    }),
+    { type: 'zoom', delta: REVIEW_VIDEO_ZOOM_STEP },
+  );
+  assert.deepEqual(
+    resolvePanZoomKeyAction({
+      key: '–',
+      code: 'Minus',
+      altKey: true,
+      shiftKey: true,
+      zoom: 2,
+      shortcutPreferences: altShift,
+    }),
+    { type: 'zoom', delta: -REVIEW_VIDEO_ZOOM_STEP },
+  );
+  assert.deepEqual(
+    resolvePanZoomKeyAction({
+      key: '‚',
+      code: 'Digit0',
+      altKey: true,
+      shiftKey: true,
+      zoom: 2,
+      shortcutPreferences: altShift,
+    }),
+    { type: 'reset' },
+  );
 
-  assert.match(evidenceEditorSource, /<ZoomableImage[\s\S]*?controls=\{false\}/u);
-
-  assert.match(videoViewportSource, /usePanZoomNavigation/u);
-  assert.match(videoViewportSource, /PanZoomToolbar/u);
-  assert.match(videoViewportSource, /tabIndex=\{0\}/u);
-  assert.match(videoViewportSource, /方向键平移/u);
-
-  assert.match(toolbarSource, /aria-live="polite"/u);
-  assert.match(toolbarSource, /向左平移/u);
-  assert.match(toolbarSource, /向右平移/u);
-  assert.match(toolbarSource, /向上平移/u);
-  assert.match(toolbarSource, /向下平移/u);
+  const ctrlMode: ShortcutPreferences = {
+    mode: 'modifier',
+    modifierPreset: 'ctrl',
+    customBindings: {
+      'zoom-reset': { key: 'r', code: 'KeyR', ctrl: true, shift: true },
+    },
+  };
+  assert.deepEqual(
+    resolvePanZoomKeyAction({
+      key: '+',
+      code: 'Equal',
+      ctrlKey: true,
+      shiftKey: true,
+      zoom: 1,
+      shortcutPreferences: ctrlMode,
+    }),
+    { type: 'zoom', delta: REVIEW_VIDEO_ZOOM_STEP },
+  );
+  assert.deepEqual(
+    resolvePanZoomKeyAction({
+      key: 'R',
+      code: 'KeyR',
+      ctrlKey: true,
+      shiftKey: true,
+      zoom: 2,
+      shortcutPreferences: ctrlMode,
+    }),
+    { type: 'reset' },
+  );
+  assert.equal(
+    resolvePanZoomKeyAction({
+      key: '0',
+      code: 'Digit0',
+      ctrlKey: true,
+      zoom: 2,
+      shortcutPreferences: ctrlMode,
+    }),
+    null,
+  );
 });

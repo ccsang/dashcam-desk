@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { usePanZoomNavigation } from '../hooks/use-pan-zoom-navigation';
+import { formatShortcutHint } from '../lib/review/shortcuts';
 import { featureUsed } from '../lib/telemetry/client';
 import type { ReviewPlayer } from '../lib/review/player';
 import { MyGoReviewPlayer } from '../lib/review/mygo-native-player';
@@ -18,6 +19,7 @@ import {
   type VideoViewportSize,
 } from '../lib/review/video-viewport';
 import { PanZoomToolbar } from './pan-zoom-toolbar';
+import { useShortcutPreferences } from './shortcut-settings-popover';
 import { Button } from './ui/button';
 import { TaskFeedback } from './task-feedback';
 
@@ -81,7 +83,7 @@ export function ReviewVideoViewport({
   const caseIdentity = eventId ?? '';
   const mediaIdentity = `${caseIdentity}\u0000${sourceKey}\u0000${src ?? ''}\u0000${sourceFingerprint ?? ''}`;
   const viewportRef = React.useRef<HTMLDivElement | null>(null);
-  const stageRef = React.useRef<HTMLDivElement | null>(null);
+  const stageRef = React.useRef<HTMLElement | null>(null);
   const nativeRef = React.useRef<MyGoReviewPlayer | null>(null);
   const desktop = typeof window !== 'undefined' ? window.evidenceDesktop : undefined;
   const nativeBridge = desktop?.shell === 'mygo' ? desktop.nativeReviewPlayer : undefined;
@@ -105,6 +107,7 @@ export function ReviewVideoViewport({
   const [previousCase, setPreviousCase] = React.useState(caseIdentity);
   const [previousMedia, setPreviousMedia] = React.useState(mediaIdentity);
 
+  const { preferences: shortcutPreferences } = useShortcutPreferences();
   const stageSize = React.useMemo(
     () => frameSize ?? { width: 0, height: 0 },
     [frameSize],
@@ -116,6 +119,7 @@ export function ReviewVideoViewport({
     stageRef,
     size: stageSize,
     wheelCapture: true,
+    shortcutPreferences,
     onStagePointerDown,
   });
   const { zoom, pan, isPanning, reset: resetNav, cancelDrag } = nav;
@@ -126,15 +130,21 @@ export function ReviewVideoViewport({
     setRatio(FALLBACK_VIDEO_RATIO);
     setMediaState(playbackSrc ? 'loading' : 'failed');
     setIsPlaying(false);
-    if (shouldResetViewportTransform(previousCase, caseIdentity)) {
-      resetNav({ announce: false });
-    }
   } else if (previousMedia !== mediaIdentity) {
     // Keep zoom, pan, and aspect ratio when advancing across relay segments of the same case.
     setPreviousMedia(mediaIdentity);
     setMediaState(playbackSrc ? 'loading' : 'failed');
     setIsPlaying(false);
   }
+
+  const previousCaseRef = React.useRef(caseIdentity);
+  React.useLayoutEffect(() => {
+    const previous = previousCaseRef.current;
+    previousCaseRef.current = caseIdentity;
+    if (shouldResetViewportTransform(previous, caseIdentity)) {
+      resetNav({ announce: false });
+    }
+  }, [caseIdentity, resetNav]);
 
   React.useLayoutEffect(() => {
     if (document.fullscreenElement && document.fullscreenElement === viewportRef.current) {
@@ -304,6 +314,17 @@ export function ReviewVideoViewport({
     maxWidth: '100%',
   };
   const transform = `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`;
+  const zoomInHint = formatShortcutHint('zoom-in', shortcutPreferences);
+  const zoomOutHint = formatShortcutHint('zoom-out', shortcutPreferences);
+  const zoomResetHint = formatShortcutHint('zoom-reset', shortcutPreferences);
+  const stageAriaLabel =
+    zoomInHint && zoomOutHint && zoomResetHint
+      ? `可缩放视频画布，按 ${zoomInHint}/${zoomOutHint} 缩放，放大后按方向键平移，按 ${zoomResetHint} 复位`
+      : '可缩放视频画布，可使用滚轮或工具栏缩放，放大后按方向键平移';
+  const defaultHintText =
+    zoomInHint && zoomOutHint && zoomResetHint
+      ? `滚轮/${zoomInHint}${zoomOutHint} 缩放 · 拖动或方向键平移 · ${zoomResetHint} 复位`
+      : '滚轮缩放 · 拖动或方向键平移';
 
   return (
     <div
@@ -325,13 +346,12 @@ export function ReviewVideoViewport({
         className="relative shrink-0 self-center overflow-hidden bg-black"
         style={frameStyle}
       >
-        <div
+        <section
           ref={stageRef}
           // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard-operable pan/zoom stage (WCAG 2.2 SC 2.1.1).
           tabIndex={0}
-          role="application"
           aria-roledescription="可缩放视频画布"
-          aria-label="可缩放视频画布，按加减号缩放，放大后按方向键平移，按 0 复位"
+          aria-label={stageAriaLabel}
           className={`absolute inset-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${zoom > 1 ? `touch-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}` : ''}`}
           {...nav.stageHandlers}
         >
@@ -362,7 +382,7 @@ export function ReviewVideoViewport({
           {children ? <div className="pointer-events-none absolute inset-0 origin-center" style={{transform}}>
             {children}
           </div> : null}
-        </div>
+        </section>
         {mediaState!=='ready'?<div className="pointer-events-none absolute left-3 top-3 rounded-md bg-background/95 p-2 text-foreground">
           <TaskFeedback state={mediaState==='failed'?'error':'working'} label={mediaState==='failed'?'视频读取失败':mediaState==='seeking'?'定位画面':'加载视频画面'} />
         </div>:null}
@@ -427,7 +447,7 @@ export function ReviewVideoViewport({
             actionSlot
           ) : !compact || isFullscreen ? (
             <span className="ml-auto text-xs text-muted-foreground">
-              滚轮/加减键缩放 · 拖动或方向键平移 · 0 复位
+              {defaultHintText}
             </span>
           ) : null
         }

@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import type { ShortcutPreferences } from '../lib/review/shortcuts';
 import {
   REVIEW_VIDEO_MAX_ZOOM,
   REVIEW_VIDEO_MIN_ZOOM,
@@ -30,8 +31,10 @@ export type UsePanZoomNavigationOptions = {
   stopDoubleClickPropagation?: boolean;
   /** Optional zoom step delta (defaults to 0.25). */
   zoomStep?: number;
+  /** Shared shortcut preferences governing character zoom/reset keys. */
+  shortcutPreferences?: ShortcutPreferences;
   /** Optional callback invoked on pointer down before starting a drag. */
-  onStagePointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void;
+  onStagePointerDown?: (event: React.PointerEvent<HTMLElement>) => void;
 };
 
 const EDGE_LABELS: Record<PanDirection, string> = {
@@ -63,14 +66,14 @@ export type PanZoomNavigation = {
   panDirection: (direction: PanDirection, large?: boolean) => void;
   cancelDrag: () => void;
   stageHandlers: {
-    onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void;
-    onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => void;
-    onPointerUp: (event: React.PointerEvent<HTMLDivElement>) => void;
-    onPointerCancel: (event: React.PointerEvent<HTMLDivElement>) => void;
-    onLostPointerCapture: (event: React.PointerEvent<HTMLDivElement>) => void;
-    onDoubleClick: (event: React.MouseEvent<HTMLDivElement>) => void;
-    onClickCapture: (event: React.MouseEvent<HTMLDivElement>) => void;
-    onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => void;
+    onPointerMove: (event: React.PointerEvent<HTMLElement>) => void;
+    onPointerUp: (event: React.PointerEvent<HTMLElement>) => void;
+    onPointerCancel: (event: React.PointerEvent<HTMLElement>) => void;
+    onLostPointerCapture: (event: React.PointerEvent<HTMLElement>) => void;
+    onDoubleClick: (event: React.MouseEvent<HTMLElement>) => void;
+    onClickCapture: (event: React.MouseEvent<HTMLElement>) => void;
+    onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
   };
 };
 
@@ -85,6 +88,7 @@ export function usePanZoomNavigation({
   wheelCapture = false,
   stopDoubleClickPropagation = false,
   zoomStep = REVIEW_VIDEO_ZOOM_STEP,
+  shortcutPreferences,
   onStagePointerDown,
 }: UsePanZoomNavigationOptions): PanZoomNavigation {
   const [zoom, setZoom] = React.useState(REVIEW_VIDEO_MIN_ZOOM);
@@ -263,7 +267,7 @@ export function usePanZoomNavigation({
   }, [stageRef, wheelCapture, setZoomAndPan]);
 
   const onPointerDown = React.useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       suppressClickRef.current = false;
       onStagePointerDown?.(event);
       if (zoomRef.current <= REVIEW_VIDEO_MIN_ZOOM || event.button !== 0) return;
@@ -280,7 +284,7 @@ export function usePanZoomNavigation({
   );
 
   const onPointerMove = React.useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
 
@@ -307,7 +311,7 @@ export function usePanZoomNavigation({
   );
 
   const finishPointer = React.useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (event: React.PointerEvent<HTMLElement>) => {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       if (
@@ -323,7 +327,7 @@ export function usePanZoomNavigation({
   );
 
   const onDoubleClick = React.useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
+    (event: React.MouseEvent<HTMLElement>) => {
       event.preventDefault();
       if (stopDoubleClickPropagation) event.stopPropagation();
       const targetZoom =
@@ -334,7 +338,7 @@ export function usePanZoomNavigation({
   );
 
   const onClickCapture = React.useCallback(
-    (event: React.MouseEvent<HTMLDivElement>) => {
+    (event: React.MouseEvent<HTMLElement>) => {
       if (suppressClickRef.current) {
         event.preventDefault();
         event.stopPropagation();
@@ -345,10 +349,11 @@ export function usePanZoomNavigation({
   );
 
   const onKeyDown = React.useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
+    (event: React.KeyboardEvent<HTMLElement>) => {
       if (!keyboardEnabled) return;
       const action = resolvePanZoomKeyAction({
         key: event.key,
+        code: event.code,
         zoom: zoomRef.current,
         shiftKey: event.shiftKey,
         ctrlKey: event.ctrlKey,
@@ -357,6 +362,7 @@ export function usePanZoomNavigation({
         isComposing: event.nativeEvent.isComposing,
         defaultPrevented: event.defaultPrevented,
         zoomStep,
+        shortcutPreferences,
       });
       if (!action) return;
       event.preventDefault();
@@ -368,7 +374,7 @@ export function usePanZoomNavigation({
         panDirection(action.direction, action.large);
       }
     },
-    [keyboardEnabled, panDirection, reset, zoomBy, zoomStep],
+    [keyboardEnabled, panDirection, reset, shortcutPreferences, zoomBy, zoomStep],
   );
 
   const canPan = React.useMemo(

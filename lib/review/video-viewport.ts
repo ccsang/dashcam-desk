@@ -1,3 +1,9 @@
+import {
+  DEFAULT_SHORTCUT_PREFERENCES,
+  viewportZoomShortcut,
+  type ShortcutPreferences,
+} from './shortcuts.ts';
+
 export const REVIEW_VIDEO_MIN_ZOOM = 1;
 export const REVIEW_VIDEO_MAX_ZOOM = 4;
 export const REVIEW_VIDEO_ZOOM_STEP = 0.25;
@@ -200,11 +206,13 @@ export function panReviewVideoDirection(
 
 /**
  * Resolve keyboard actions on a focused pan-zoom stage.
- * Arrow keys are only claimed when `zoom > 1` so global frame-stepping shortcuts
- * keep ownership at 100% zoom.
+ * Character zoom/reset keys obey the shared `ShortcutPreferences` (WCAG 2.1.4),
+ * while non-character Arrow keys stay active when `zoom > 1` and yield to global
+ * frame-stepping shortcuts at 100% zoom.
  */
 export function resolvePanZoomKeyAction(input: {
   key: string;
+  code?: string;
   zoom: number;
   shiftKey?: boolean;
   ctrlKey?: boolean;
@@ -213,25 +221,36 @@ export function resolvePanZoomKeyAction(input: {
   isComposing?: boolean;
   defaultPrevented?: boolean;
   zoomStep?: number;
+  shortcutPreferences?: ShortcutPreferences;
 }): PanZoomKeyAction | null {
-  if (
-    input.ctrlKey ||
-    input.altKey ||
-    input.metaKey ||
-    input.isComposing ||
-    input.defaultPrevented
-  ) {
+  if (input.isComposing || input.defaultPrevented || input.metaKey) {
     return null;
   }
   const step = input.zoomStep ?? REVIEW_VIDEO_ZOOM_STEP;
-  if (input.key === '+' || input.key === '=') {
+  const zoomAction = viewportZoomShortcut(
+    {
+      key: input.key,
+      code: input.code,
+      ctrlKey: input.ctrlKey,
+      altKey: input.altKey,
+      metaKey: input.metaKey,
+      shiftKey: input.shiftKey,
+      isComposing: input.isComposing,
+      defaultPrevented: input.defaultPrevented,
+    },
+    input.shortcutPreferences ?? DEFAULT_SHORTCUT_PREFERENCES,
+  );
+  if (zoomAction === 'zoom-in') {
     return { type: 'zoom', delta: step };
   }
-  if (input.key === '-') {
+  if (zoomAction === 'zoom-out') {
     return { type: 'zoom', delta: -step };
   }
-  if (input.key === '0') {
+  if (zoomAction === 'zoom-reset') {
     return { type: 'reset' };
+  }
+  if (input.ctrlKey || input.altKey) {
+    return null;
   }
   if (clampReviewVideoZoom(input.zoom) <= REVIEW_VIDEO_MIN_ZOOM) {
     return null;
