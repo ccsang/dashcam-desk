@@ -138,6 +138,61 @@ import { formatReportLocation, suggestHighwayReference } from '@/lib/review/repo
 import { resolvePostSubmitQueue } from '@/lib/review/post-submit-queue';
 import { EvidenceEditor, FrameCaptureAction, type ReviewVideo } from '@/components/evidence-editor';
 import { EvidenceHelpTip } from '@/components/evidence-help-tip';
+
+type DesktopView =
+  | 'materials'
+  | 'exports'
+  | 'settings'
+  | 'submissions'
+  | 'statistics'
+  | 'plugins'
+  | 'chain';
+
+type TopLevelNavId = 'exports' | 'submissions' | 'chain' | 'statistics' | 'settings';
+
+interface TopLevelNavItem {
+  readonly id: TopLevelNavId;
+  readonly label: string;
+  readonly icon: React.ComponentType<{ className?: string }>;
+  readonly isActive: (view: DesktopView) => boolean;
+  readonly sidebarClassName?: string;
+  readonly activeClassName?: string;
+}
+
+const TOP_LEVEL_NAV_ITEMS: readonly TopLevelNavItem[] = [
+  {
+    id: 'exports',
+    label: '案件库',
+    icon: FolderOpen,
+    isActive: (view) => view === 'exports',
+  },
+  {
+    id: 'submissions',
+    label: '任务中心',
+    icon: Upload,
+    isActive: (view) => view === 'submissions',
+  },
+  {
+    id: 'chain',
+    label: '插件链路',
+    icon: Cable,
+    isActive: (view) => view === 'chain' || view === 'plugins',
+  },
+  {
+    id: 'statistics',
+    label: '举报统计',
+    icon: ChartNoAxesColumn,
+    isActive: (view) => view === 'statistics',
+    activeClassName: 'statistics-nav-active',
+  },
+  {
+    id: 'settings',
+    label: '设置',
+    icon: SlidersHorizontal,
+    isActive: (view) => view === 'settings',
+    sidebarClassName: 'mt-auto',
+  },
+];
 import { useSlidingIndicator } from '@/hooks/use-sliding-indicator';
 import { validateEvidence, evidenceTiming, replaceEvidenceFrame, suggestEvidence, type EvidenceRole, type EvidenceSelection } from '@/lib/review/evidence';
 import {
@@ -620,9 +675,7 @@ function DashboardContent() {
       playbackIntentRef.current = markPreviewEntered(playbackIntentRef.current, reviewVisit);
     }
   }, [evidencePreview, reviewVisit]);
-  const [desktopView, setDesktopView] = React.useState<
-    'materials' | 'exports' | 'settings' | 'submissions' | 'statistics' | 'plugins' | 'chain'
-  >(() => {
+  const [desktopView, setDesktopView] = React.useState<DesktopView>(() => {
     if (typeof window !== 'undefined') {
       const view = new URLSearchParams(window.location.search).get('view');
       if (view === 'chain' || view === 'plugins' || view === 'statistics' || view === 'settings') {
@@ -3344,31 +3397,22 @@ function DashboardContent() {
                 hidden
                 className="nav-sliding-indicator"
               />
-              <Button
-                variant="ghost"
-                aria-current={desktopView === 'exports' ? 'page' : undefined}
-                className={`nav-item w-full justify-start ${desktopView === 'exports' ? 'nav-item-active' : ''}`}
-                onClick={() => setDesktopView('exports')}
-              >
-                <FolderOpen />
-                案件库
-              </Button>
-              <Button variant="ghost" aria-current={desktopView === 'submissions' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView==='submissions'?'nav-item-active':''}`} onClick={()=>setDesktopView('submissions')}>
-                <Upload />任务中心
-              </Button>
-              <Button variant="ghost" aria-current={desktopView === 'chain' || desktopView === 'plugins' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView==='chain' || desktopView==='plugins' ?'nav-item-active':''}`} onClick={()=>setDesktopView('chain')}>
-                <Cable />插件链路
-              </Button>
-              <Button variant="ghost" aria-current={desktopView === 'statistics' ? 'page' : undefined} className={`nav-item w-full justify-start ${desktopView === 'statistics' ? 'nav-item-active statistics-nav-active' : ''}`} onClick={() => setDesktopView('statistics')}><ChartNoAxesColumn />举报统计</Button>
-              <Button
-                variant="ghost"
-                aria-current={desktopView === 'settings' ? 'page' : undefined}
-                className={`nav-item mt-auto w-full justify-start ${desktopView === 'settings' ? 'nav-item-active' : ''}`}
-                onClick={() => setDesktopView('settings')}
-              >
-                <SlidersHorizontal />
-                设置
-              </Button>
+              {TOP_LEVEL_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = item.isActive(desktopView);
+                return (
+                  <Button
+                    key={item.id}
+                    variant="ghost"
+                    aria-current={active ? 'page' : undefined}
+                    className={`nav-item ${item.sidebarClassName ? `${item.sidebarClassName} ` : ''}w-full justify-start ${active ? `nav-item-active${item.activeClassName ? ` ${item.activeClassName}` : ''}` : ''}`}
+                    onClick={() => setDesktopView(item.id)}
+                  >
+                    <Icon />
+                    {item.label}
+                  </Button>
+                );
+              })}
             </nav>
           </aside> : null}
 
@@ -3400,17 +3444,24 @@ function DashboardContent() {
                 导入素材
               </Button>
             </div>
-            {!mygo ? <div className="mb-4 flex gap-2 lg:hidden">
-              {(['exports','submissions', 'statistics', 'settings'] as const).map((v) => (
-                <Button
-                  key={v}
-                  variant={desktopView === v ? 'default' : 'outline'}
-                  onClick={() => setDesktopView(v)}
-                >
-                  {v === 'exports' ? '案件库' : v==='submissions'?'任务中心':v==='statistics'?'举报统计':'设置'}
-                </Button>
-              ))}
-            </div> : null}
+            {!mygo ? (
+              <nav aria-label="主导航" className="mb-4 flex shrink-0 flex-wrap gap-2 lg:hidden">
+                {TOP_LEVEL_NAV_ITEMS.map((item) => {
+                  const active = item.isActive(desktopView);
+                  return (
+                    <Button
+                      key={item.id}
+                      size="sm"
+                      variant={active ? 'default' : 'outline'}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => setDesktopView(item.id)}
+                    >
+                      {item.label}
+                    </Button>
+                  );
+                })}
+              </nav>
+            ) : null}
             <Dialog
               open={importOpen}
               onOpenChange={(open) => {
@@ -4752,11 +4803,11 @@ function DashboardContent() {
                 <button type="button" className="underline" onClick={() => { setTargetPlatformId('local-only'); setReviewStatus('unreviewed'); setExportResult(null); }}>改为仅本地导出</button>
                 <button type="button" className="underline" onClick={() => void (mygo ? goToMyGoView('plugins') : setDesktopView('settings'))}>插件设置</button>
               </output>}
-              <footer aria-label="研判操作" className="review-actionbar flex h-14 shrink-0 flex-nowrap items-center justify-between gap-3 overflow-x-auto border-t border-border bg-background px-5">
-                <div className="flex min-w-0 items-center gap-2">
-                  {mygo && (canTransferOffline(caseState) || offlineStates.includes(caseState)) && <label className="flex shrink-0 items-center gap-2 text-xs">
-                    目标平台
-                    <select aria-label="目标平台" className="h-8 rounded-md border bg-background px-2" value={platformSelection.id}
+              <footer aria-label="研判操作" className="review-actionbar flex min-h-14 h-auto shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-background px-4 py-2 lg:gap-3 lg:px-5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {mygo && (canTransferOffline(caseState) || offlineStates.includes(caseState)) && <label className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs sm:flex-nowrap">
+                    <span className="shrink-0">目标平台</span>
+                    <select aria-label="目标平台" className="h-8 min-w-0 max-w-full rounded-md border bg-background px-2" value={platformSelection.id}
                       disabled={isExporting || switchingReview || stateOwner !== selectedEvent.id || postSubmit.phase === 'in_progress'} onChange={event => {
                         const value = event.target.value;
                         if (value === 'offline') {
@@ -4900,7 +4951,7 @@ function DashboardContent() {
                     </p>
                   ) : null}
                 </div>
-                <div className="flex shrink-0 flex-nowrap items-center gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                   {(() => {
                     if (caseReceiptUncertain) return <>
                       {caseState === 'awaiting_submission' ? <Button variant="ghost" disabled>提交审核</Button> : null}
