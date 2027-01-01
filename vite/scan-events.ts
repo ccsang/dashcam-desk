@@ -317,7 +317,10 @@ async function hydrateMedia(
 
     const metadata = await extractMetadata(file, timeZone, device, options.plateCoordinator);
     if (options.sourceCacheKey) metadata.sourceCacheKey = options.sourceCacheKey;
-    index.setMediaMetadata(file.id, metadata);
+    index.setMediaMetadata(file.id, metadata, { cachePhoto: false });
+    if (file.kind === 'photo') {
+      await index.cacheHistoryPhotoAsync(file.id);
+    }
     return { file, metadata };
   });
 }

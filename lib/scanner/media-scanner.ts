@@ -215,7 +215,10 @@ export async function scanMediaDirectory(
             size: entryStat.size,
             mtimeMs: entryStat.mtimeMs,
             scanId,
-          });
+          }, { cachePhoto: false });
+          if (result.file.kind === 'photo') {
+            await index.cacheHistoryPhotoAsync(result.file);
+          }
           const scannedFile: ScannedMediaFile = {
             ...result.file,
             change: result.change,
