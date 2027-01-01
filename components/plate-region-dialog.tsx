@@ -10,7 +10,9 @@ import {
   Hand,
   Keyboard,
   LoaderCircle,
+  Minus,
   Moon,
+  Plus,
   RotateCcw,
   ScanLine,
   SquareDashedMousePointer,
@@ -25,20 +27,29 @@ import {
   DialogDescription,
 } from './ui/dialog';
 import { Button } from './ui/button';
+import { Slider } from './ui/slider';
 import type { PlateCandidate } from '@/lib/recognition/event-analyzer';
 import type { NormalizedBox } from '@/lib/recognition/ocr-geometry';
 import type { PlateRegionResult, RegionSuperResolutionMode } from '@/lib/recognition/plate-region';
 import {
   clampRegionPan,
   clampRegionZoom,
+  createDefaultNormalizedBox,
+  getVisibleResizeHandles,
+  isRegionInteractiveTarget,
+  isRegionTypingTarget,
   moveNormalizedBox,
   normalizedBoxFromPoints,
   normalizedBoxToViewportRect,
+  nudgeResizeNormalizedBox,
   panRegionByWheel,
   REGION_MAX_ZOOM,
+  REGION_MIN_BOX_NORM,
   REGION_MIN_ZOOM,
   REGION_ZOOM_STEP,
   resizeNormalizedBox,
+  shouldInterceptRegionSpaceKey,
+  stepNormalizedBoxSize,
   viewportPointToNormalizedFrame,
   wheelRegionZoom,
   zoomRegionAt,
@@ -59,9 +70,10 @@ export interface PlateRegionSource {
   eventTime: string;
 }
 
-const MIN_BOX_NORM = 0.008;
+const MIN_BOX_NORM = REGION_MIN_BOX_NORM;
 const DRAG_DEADZONE_PX = 4;
 const AUTO_RECOGNIZE_DEBOUNCE_MS = 240;
+const SIZE_STEP_NORM = 0.02;
 
 type DarkMode = 'auto' | 'on' | 'off';
 
@@ -98,15 +110,21 @@ type SrPreviewState = {
   luminance: string;
 };
 
-const HANDLE_SPECS: Array<{ handle: RegionResizeHandle; className: string; cursor: string; label: string }> = [
-  { handle: 'nw', className: '-left-[5px] -top-[5px]', cursor: 'nwse-resize', label: '调整左上角' },
-  { handle: 'n', className: 'left-1/2 -top-[5px] -translate-x-1/2', cursor: 'ns-resize', label: '调整上边' },
-  { handle: 'ne', className: '-right-[5px] -top-[5px]', cursor: 'nesw-resize', label: '调整右上角' },
-  { handle: 'e', className: '-right-[5px] top-1/2 -translate-y-1/2', cursor: 'ew-resize', label: '调整右边' },
-  { handle: 'se', className: '-bottom-[5px] -right-[5px]', cursor: 'nwse-resize', label: '调整右下角' },
-  { handle: 's', className: '-bottom-[5px] left-1/2 -translate-x-1/2', cursor: 'ns-resize', label: '调整下边' },
-  { handle: 'sw', className: '-bottom-[5px] -left-[5px]', cursor: 'nesw-resize', label: '调整左下角' },
-  { handle: 'w', className: '-left-[5px] top-1/2 -translate-y-1/2', cursor: 'ew-resize', label: '调整左边' },
+const HANDLE_SPECS: Array<{
+  handle: RegionResizeHandle;
+  className: string;
+  knobClassName: string;
+  cursor: string;
+  label: string;
+}> = [
+  { handle: 'nw', className: 'right-full bottom-full items-end justify-end', knobClassName: 'translate-x-1 translate-y-1', cursor: 'nwse-resize', label: '调整左上角' },
+  { handle: 'n', className: 'left-1/2 bottom-full -translate-x-1/2 items-end justify-center', knobClassName: 'translate-y-1', cursor: 'ns-resize', label: '调整上边' },
+  { handle: 'ne', className: 'left-full bottom-full items-end justify-start', knobClassName: '-translate-x-1 translate-y-1', cursor: 'nesw-resize', label: '调整右上角' },
+  { handle: 'e', className: 'left-full top-1/2 -translate-y-1/2 items-center justify-start', knobClassName: '-translate-x-1', cursor: 'ew-resize', label: '调整右边' },
+  { handle: 'se', className: 'left-full top-full items-start justify-start', knobClassName: '-translate-x-1 -translate-y-1', cursor: 'nwse-resize', label: '调整右下角' },
+  { handle: 's', className: 'left-1/2 top-full -translate-x-1/2 items-start justify-center', knobClassName: '-translate-y-1', cursor: 'ns-resize', label: '调整下边' },
+  { handle: 'sw', className: 'right-full top-full items-start justify-end', knobClassName: 'translate-x-1 -translate-y-1', cursor: 'nesw-resize', label: '调整左下角' },
+  { handle: 'w', className: 'right-full top-1/2 -translate-y-1/2 items-center justify-end', knobClassName: 'translate-x-1', cursor: 'ew-resize', label: '调整左边' },
 ];
 
 const SR_MODE_OPTIONS: Array<{ value: RegionSuperResolutionMode; label: string; title: string }> = [
@@ -233,6 +251,7 @@ export function PlateRegionDialog({
   const previewUrlRef = React.useRef<string | null>(null);
   const lastAutoRecognizedKeyRef = React.useRef<string | null>(null);
   const splitDraggingRef = React.useRef<number | null>(null);
+  const spacePressedRef = React.useRef(false);
 
   React.useEffect(() => { boxRef.current = box; }, [box]);
   React.useEffect(() => { busyRef.current = busy; }, [busy]);
@@ -538,17 +557,39 @@ export function PlateRegionDialog({
     setErrorMessage('');
   }, []);
 
+  const insertDefaultBox = React.useCallback(() => {
+    if (!loadedRef.current) return;
+    requestRef.current?.abort();
+    previewAbortRef.current?.abort();
+    lastAutoRecognizedKeyRef.current = null;
+    setBusy(false);
+    setErrorMessage('');
+    setLastResult(null);
+    setTool('select');
+    const size = stageSize.width > 0 && stageSize.height > 0 ? stageSize : { width: 800, height: 450 };
+    setBox(createDefaultNormalizedBox(size, zoomRef.current, panRef.current));
+  }, [stageSize]);
+
+  const stepBoxSize = React.useCallback((delta: { width?: number; height?: number }) => {
+    setBox((current) => (current ? stepNormalizedBoxSize(current, delta, MIN_BOX_NORM) : current));
+  }, []);
+
   // Dialog-scoped keyboard shortcuts (Space pan safety + hold C to peek 1x original).
   React.useEffect(() => {
-    const isTyping = (target: EventTarget | null) => {
-      const el = target instanceof Element ? target : null;
-      return Boolean(el?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])'));
-    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || isTyping(event.target)) return;
+      const el = event.target instanceof Element ? event.target : null;
+      if (event.isComposing || isRegionTypingTarget(el)) return;
       if (event.code === 'Space') {
+        // When the stage itself is focused with no active selection, let stage onKeyDown insert a default crop.
+        if (event.target === stageRef.current && !boxRef.current && loadedRef.current) return;
+        if (!shouldInterceptRegionSpaceKey({ target: el, isComposing: event.isComposing, phase: 'keydown' })) {
+          return;
+        }
         event.preventDefault();
-        if (!event.repeat) setSpacePressed(true);
+        if (!event.repeat) {
+          spacePressedRef.current = true;
+          setSpacePressed(true);
+        }
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -575,8 +616,7 @@ export function PlateRegionDialog({
         return;
       }
       if (event.key === 'Enter' && !event.repeat) {
-        const el = event.target instanceof Element ? event.target : null;
-        if (el?.closest('button,a[href],summary')) return;
+        if (isRegionInteractiveTarget(el)) return;
         const activeBox = boxRef.current;
         if (!loadedRef.current || busyRef.current || !activeBox || activeBox.width < MIN_BOX_NORM || activeBox.height < MIN_BOX_NORM) {
           return;
@@ -613,6 +653,8 @@ export function PlateRegionDialog({
         event.preventDefault();
         setTool('pan');
       } else if (boxRef.current && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        // Let focused resize handles and sliders process Arrow keys directly.
+        if (el?.closest('[data-resize-handle],[role="slider"]')) return;
         event.preventDefault();
         const step = event.shiftKey ? 0.01 : 0.002;
         const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
@@ -622,13 +664,28 @@ export function PlateRegionDialog({
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === 'Space') {
-        event.preventDefault();
-        setSpacePressed(false);
+        const el = event.target instanceof Element ? event.target : null;
+        const wasSpacePanning = spacePressedRef.current;
+        if (
+          shouldInterceptRegionSpaceKey({
+            target: el,
+            isComposing: event.isComposing,
+            spacePanActive: wasSpacePanning,
+            phase: 'keyup',
+          })
+        ) {
+          event.preventDefault();
+        }
+        if (wasSpacePanning) {
+          spacePressedRef.current = false;
+          setSpacePressed(false);
+        }
       } else if (event.key.toLowerCase() === 'c') {
         setCompareHold(false);
       }
     };
     const onBlur = () => {
+      spacePressedRef.current = false;
       setSpacePressed(false);
       setCompareHold(false);
       dragRef.current = null;
@@ -705,6 +762,27 @@ export function PlateRegionDialog({
     stageRef.current?.setPointerCapture(event.pointerId);
   };
 
+  const handleResizeKeyDown = (handle: RegionResizeHandle) => (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!loaded || !box || panModeActive) return;
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step = event.shiftKey ? 0.01 : 0.002;
+    const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+    const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+    setBox((current) => (current ? nudgeResizeNormalizedBox(current, handle, { x: dx, y: dy }, MIN_BOX_NORM) : current));
+  };
+
+  const handleStageKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (!loaded || boxRef.current) return;
+    if (event.key === 'Enter' || event.code === 'Space') {
+      event.preventDefault();
+      event.stopPropagation();
+      insertDefaultBox();
+    }
+  };
+
   const handleStagePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
@@ -767,6 +845,7 @@ export function PlateRegionDialog({
     box && effectiveStageSize.width > 0
       ? normalizedBoxToViewportRect(box, effectiveStageSize, zoom, pan)
       : null;
+  const visibleResizeHandles = activeRect ? new Set(getVisibleResizeHandles(activeRect)) : null;
   const pixelWidth = box && frameDims.width > 0 ? Math.max(1, Math.round(box.width * frameDims.width)) : 0;
   const pixelHeight = box && frameDims.height > 0 ? Math.max(1, Math.round(box.height * frameDims.height)) : 0;
   const showSrOverlay = Boolean(box && boxIsValid && matchedSrPreview && needSrPreview && !compareHold);
@@ -899,9 +978,13 @@ export function PlateRegionDialog({
             ref={assignContainerRef}
             className="relative flex min-w-0 w-full items-center justify-center overflow-hidden rounded-xl bg-zinc-950 p-1"
           >
+            {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Interactive crop canvas accepts pointer drawing and keyboard crop creation. */}
             <div
               ref={stageRef}
-              className={`relative touch-none select-none overflow-hidden rounded-lg bg-black ${
+              role="application"
+              /* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Stage is focusable so keyboard users can insert a default crop with Enter or Space. */
+              tabIndex={0}
+              className={`relative touch-none select-none overflow-hidden rounded-lg bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 ${
                 panModeActive ? (panning ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-crosshair'
               }`}
               style={
@@ -909,7 +992,8 @@ export function PlateRegionDialog({
                   ? { width: `${stageSize.width}px`, height: `${stageSize.height}px` }
                   : { width: '100%', aspectRatio: `${ratio}` }
               }
-              aria-label="在原帧上拖动框选车牌区域"
+              aria-label="在原帧上拖动框选车牌区域，或按回车、空格插入居中选区"
+              onKeyDown={handleStageKeyDown}
               onDoubleClick={(event) => {
                 if (!loaded) return;
                 event.preventDefault();
@@ -1010,17 +1094,25 @@ export function PlateRegionDialog({
                   </div>
 
                   {!panModeActive &&
-                    HANDLE_SPECS.map((spec) => (
-                      <button
-                        key={spec.handle}
-                        type="button"
-                        aria-label={spec.label}
-                        data-resize-handle={spec.handle}
-                        className={`absolute size-2.5 rounded-[2px] border border-sky-700 bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.7)] ${spec.className}`}
-                        style={{ cursor: spec.cursor }}
-                        onPointerDown={handleResizePointerDown(spec.handle)}
-                      />
-                    ))}
+                    HANDLE_SPECS.filter((spec) => !visibleResizeHandles || visibleResizeHandles.has(spec.handle)).map(
+                      (spec) => (
+                        <button
+                          key={spec.handle}
+                          type="button"
+                          aria-label={`${spec.label}（方向键调整，Shift 加快）`}
+                          data-resize-handle={spec.handle}
+                          className={`group/handle absolute flex min-h-6 min-w-6 size-6 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-1 focus-visible:ring-offset-zinc-950 ${spec.className}`}
+                          style={{ cursor: spec.cursor }}
+                          onPointerDown={handleResizePointerDown(spec.handle)}
+                          onKeyDown={handleResizeKeyDown(spec.handle)}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`pointer-events-none block size-2.5 rounded-[2px] border border-sky-700 bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.7)] transition-transform group-hover/handle:scale-110 group-focus-visible/handle:scale-110 ${spec.knobClassName}`}
+                          />
+                        </button>
+                      ),
+                    )}
                 </div>
               )}
 
@@ -1056,7 +1148,7 @@ export function PlateRegionDialog({
               data-floating-hud
               onPointerDown={(event) => event.stopPropagation()}
               onDoubleClick={(event) => event.stopPropagation()}
-              className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full bg-zinc-900/80 px-2 py-1 text-zinc-100 shadow-lg ring-1 ring-white/15 backdrop-blur-md"
+              className="absolute bottom-3 left-1/2 z-20 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl bg-zinc-900/80 px-2 py-1 text-zinc-100 shadow-lg ring-1 ring-white/15 backdrop-blur-md"
             >
               <button
                 type="button"
@@ -1072,6 +1164,19 @@ export function PlateRegionDialog({
                 <SquareDashedMousePointer className="size-3.5" />
                 <span>框选</span>
               </button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="插入居中选区"
+                title="在当前视野中心插入默认选区"
+                disabled={!loaded}
+                onClick={insertDefaultBox}
+                className="h-7 rounded-full px-2.5 text-xs font-medium text-zinc-200 hover:bg-white/10 hover:text-white"
+              >
+                <Plus className="size-3.5" />
+                <span>居中选区</span>
+              </Button>
               <button
                 type="button"
                 aria-label="拖动"
@@ -1286,20 +1391,105 @@ export function PlateRegionDialog({
                 )}
               </div>
 
+              {showSplit && (
+                <div className="space-y-1.5 rounded-lg bg-muted/40 px-2.5 py-2">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>超分 {matchedSrPreview?.scale || '4'}×</span>
+                    <span className="font-mono tabular-nums">{Math.round(splitPercent)}%</span>
+                    <span>原图 1×</span>
+                  </div>
+                  <Slider
+                    aria-label="原图与超分对比分割位置"
+                    aria-valuetext={`超分区域 ${Math.round(splitPercent)}%`}
+                    min={5}
+                    max={95}
+                    step={1}
+                    value={[splitPercent]}
+                    onValueChange={(nextValue) => {
+                      const next = Array.isArray(nextValue) ? nextValue[0] : nextValue;
+                      if (typeof next === 'number' && Number.isFinite(next)) {
+                        setSplitPercent(Math.max(5, Math.min(95, next)));
+                      }
+                    }}
+                  />
+                </div>
+              )}
+
               {box && boxIsValid && (
-                <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-xs text-muted-foreground tabular-nums">
-                  <span>
-                    {matchedSrPreview?.size && needSrPreview
-                      ? `${matchedSrPreview.size.replace('->', ' → ')} px`
-                      : pixelWidth > 0
-                        ? `原图 ${pixelWidth}×${pixelHeight} px`
-                        : ''}
-                  </span>
-                  {srError ? (
-                    <span className="text-amber-600 dark:text-amber-400">{srError}</span>
-                  ) : autoDarkActive ? (
-                    <span className="font-sans text-amber-600 dark:text-amber-400">暗光已提亮</span>
-                  ) : null}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-xs text-muted-foreground tabular-nums">
+                    <span>
+                      {matchedSrPreview?.size && needSrPreview
+                        ? `${matchedSrPreview.size.replace('->', ' → ')} px`
+                        : pixelWidth > 0
+                          ? `原图 ${pixelWidth}×${pixelHeight} px`
+                          : ''}
+                    </span>
+                    {srError ? (
+                      <span className="text-amber-600 dark:text-amber-400">{srError}</span>
+                    ) : autoDarkActive ? (
+                      <span className="font-sans text-amber-600 dark:text-amber-400">暗光已提亮</span>
+                    ) : null}
+                  </div>
+                  <fieldset
+                    aria-label="选区尺寸步进调整"
+                    className="m-0 flex flex-wrap items-center justify-between gap-2 rounded-lg border-0 bg-muted/40 px-2 py-1.5 text-xs"
+                  >
+                    <div className="flex items-center gap-1">
+                      <span className="text-muted-foreground">宽</span>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="outline"
+                        aria-label="减小选区宽度"
+                        title="减小选区宽度"
+                        disabled={!loaded || box.width <= MIN_BOX_NORM}
+                        onClick={() => stepBoxSize({ width: -SIZE_STEP_NORM })}
+                        className="min-h-6 min-w-6"
+                      >
+                        <Minus />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="outline"
+                        aria-label="增大选区宽度"
+                        title="增大选区宽度"
+                        disabled={!loaded || box.width >= 1}
+                        onClick={() => stepBoxSize({ width: SIZE_STEP_NORM })}
+                        className="min-h-6 min-w-6"
+                      >
+                        <Plus />
+                      </Button>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="text-muted-foreground">高</span>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="outline"
+                        aria-label="减小选区高度"
+                        title="减小选区高度"
+                        disabled={!loaded || box.height <= MIN_BOX_NORM}
+                        onClick={() => stepBoxSize({ height: -SIZE_STEP_NORM })}
+                        className="min-h-6 min-w-6"
+                      >
+                        <Minus />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="outline"
+                        aria-label="增大选区高度"
+                        title="增大选区高度"
+                        disabled={!loaded || box.height >= 1}
+                        onClick={() => stepBoxSize({ height: SIZE_STEP_NORM })}
+                        className="min-h-6 min-w-6"
+                      >
+                        <Plus />
+                      </Button>
+                    </div>
+                  </fieldset>
                 </div>
               )}
             </section>

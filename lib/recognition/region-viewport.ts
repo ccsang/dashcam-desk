@@ -3,10 +3,39 @@ import type { NormalizedBox } from './ocr-geometry.ts';
 export const REGION_MIN_ZOOM = 1;
 export const REGION_MAX_ZOOM = 6;
 export const REGION_ZOOM_STEP = 0.5;
+export const REGION_MIN_BOX_NORM = 0.008;
+export const REGION_EDGE_HANDLE_MIN_SPAN_PX = 36;
+
+export const REGION_TYPING_TARGET_SELECTOR =
+  'input,textarea,select,[contenteditable]:not([contenteditable="false"])';
+export const REGION_INTERACTIVE_TARGET_SELECTOR =
+  'button,a[href],summary,[role="button"],[role="slider"]';
 
 export type RegionViewportSize = { width: number; height: number };
 export type RegionPan = { x: number; y: number };
 export type RegionResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+export type ShortcutTargetLike = {
+  closest?: (selector: string) => unknown;
+} | null;
+
+export function isRegionTypingTarget(target: ShortcutTargetLike): boolean {
+  return Boolean(target?.closest?.(REGION_TYPING_TARGET_SELECTOR));
+}
+
+export function isRegionInteractiveTarget(target: ShortcutTargetLike): boolean {
+  return Boolean(target?.closest?.(REGION_INTERACTIVE_TARGET_SELECTOR));
+}
+
+export function shouldInterceptRegionSpaceKey(options: {
+  target: ShortcutTargetLike;
+  isComposing?: boolean;
+  spacePanActive?: boolean;
+  phase: 'keydown' | 'keyup';
+}): boolean {
+  if (options.isComposing) return false;
+  if (options.phase === 'keyup' && options.spacePanActive) return true;
+  return !isRegionTypingTarget(options.target) && !isRegionInteractiveTarget(options.target);
+}
 
 function finite(value: number, fallback: number) {
   return Number.isFinite(value) ? value : fallback;
@@ -186,6 +215,111 @@ export function resizeNormalizedBox(
   if (handle.includes('s')) bottom = py;
 
   return normalizedBoxFromPoints({ x: left, y: top }, { x: right, y: bottom });
+}
+
+export function createDefaultNormalizedBox(
+  size: RegionViewportSize,
+  zoom: number,
+  pan: RegionPan,
+  viewportFraction: { width?: number; height?: number } = {},
+): NormalizedBox {
+  const safeWidth = Math.max(1, finite(size.width, 1));
+  const safeHeight = Math.max(1, finite(size.height, 1));
+  const fracW = Math.min(0.9, Math.max(0.05, finite(viewportFraction.width ?? 0.32, 0.32)));
+  const fracH = Math.min(0.9, Math.max(0.05, finite(viewportFraction.height ?? 0.18, 0.18)));
+  const halfW = (safeWidth * fracW) / 2;
+  const halfH = (safeHeight * fracH) / 2;
+  const topLeft = viewportPointToNormalizedFrame(
+    { x: safeWidth / 2 - halfW, y: safeHeight / 2 - halfH },
+    { width: safeWidth, height: safeHeight },
+    zoom,
+    pan,
+  );
+  const bottomRight = viewportPointToNormalizedFrame(
+    { x: safeWidth / 2 + halfW, y: safeHeight / 2 + halfH },
+    { width: safeWidth, height: safeHeight },
+    zoom,
+    pan,
+  );
+  return normalizedBoxFromPoints(topLeft, bottomRight);
+}
+
+export function nudgeResizeNormalizedBox(
+  box: NormalizedBox,
+  handle: RegionResizeHandle,
+  delta: { x: number; y: number },
+  minSize = REGION_MIN_BOX_NORM,
+): NormalizedBox {
+  const safeMin = Math.min(1, Math.max(0.001, finite(minSize, REGION_MIN_BOX_NORM)));
+  let left = clamp01(box.x);
+  let right = clamp01(box.x + Math.max(0, finite(box.width, 0)));
+  let top = clamp01(box.y);
+  let bottom = clamp01(box.y + Math.max(0, finite(box.height, 0)));
+  const dx = finite(delta.x, 0);
+  const dy = finite(delta.y, 0);
+
+  if (handle.includes('w')) {
+    const maxLeft = Math.max(0, right - safeMin);
+    left = Math.max(0, Math.min(maxLeft, left + dx));
+  }
+  if (handle.includes('e')) {
+    const minRight = Math.min(1, left + safeMin);
+    right = Math.min(1, Math.max(minRight, right + dx));
+  }
+  if (handle.includes('n')) {
+    const maxTop = Math.max(0, bottom - safeMin);
+    top = Math.max(0, Math.min(maxTop, top + dy));
+  }
+  if (handle.includes('s')) {
+    const minBottom = Math.min(1, top + safeMin);
+    bottom = Math.min(1, Math.max(minBottom, bottom + dy));
+  }
+
+  return {
+    x: left,
+    y: top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+}
+
+export function stepNormalizedBoxSize(
+  box: NormalizedBox,
+  delta: { width?: number; height?: number },
+  minSize = REGION_MIN_BOX_NORM,
+): NormalizedBox {
+  const safeMin = Math.min(1, Math.max(0.001, finite(minSize, REGION_MIN_BOX_NORM)));
+  const currentWidth = Math.min(1, Math.max(0, finite(box.width, 0)));
+  const currentHeight = Math.min(1, Math.max(0, finite(box.height, 0)));
+  const centerX = clamp01(finite(box.x, 0) + currentWidth / 2);
+  const centerY = clamp01(finite(box.y, 0) + currentHeight / 2);
+
+  const width = Math.min(1, Math.max(safeMin, currentWidth + finite(delta.width ?? 0, 0)));
+  const height = Math.min(1, Math.max(safeMin, currentHeight + finite(delta.height ?? 0, 0)));
+  const x = Math.min(1 - width, Math.max(0, centerX - width / 2));
+  const y = Math.min(1 - height, Math.max(0, centerY - height / 2));
+
+  return { x, y, width, height };
+}
+
+export function getVisibleResizeHandles(
+  rect: { width: number; height: number },
+  minEdgeSpanPx = REGION_EDGE_HANDLE_MIN_SPAN_PX,
+): RegionResizeHandle[] {
+  const width = finite(rect.width, 0);
+  const height = finite(rect.height, 0);
+  const threshold = Math.max(0, finite(minEdgeSpanPx, REGION_EDGE_HANDLE_MIN_SPAN_PX));
+  const showHorizontalEdges = width >= threshold;
+  const showVerticalEdges = height >= threshold;
+  const handles: RegionResizeHandle[] = ['nw'];
+  if (showHorizontalEdges) handles.push('n');
+  handles.push('ne');
+  if (showVerticalEdges) handles.push('e');
+  handles.push('se');
+  if (showHorizontalEdges) handles.push('s');
+  handles.push('sw');
+  if (showVerticalEdges) handles.push('w');
+  return handles;
 }
 
 export function zoomToNormalizedBox(
