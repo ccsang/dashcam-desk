@@ -18,9 +18,19 @@ import { Input } from './ui/input';
 import { adjacentFrameTime } from '../lib/review/frame-step';
 import { getCachedVideoFrameOffsets, loadVideoFrameOffsets } from '../lib/review/frame-timeline-client';
 import { parseTrimTime, formatTrimTime } from '../lib/export/trim-time';
-import { reviewShortcut, reviewShortcutContext } from '../lib/review/shortcuts';
+import {
+  formatAriaKeyShortcuts,
+  formatShortcutHint,
+  formatShortcutTitle,
+  reviewShortcut,
+  reviewShortcutContext,
+} from '../lib/review/shortcuts';
 import type { ReviewPlayer } from '../lib/review/player';
 import { KeyHint } from './key-hint';
+import {
+  ShortcutSettingsPopover,
+  useShortcutPreferences,
+} from './shortcut-settings-popover';
 /* eslint-disable next/no-img-element -- Local evidence frames must bypass remote image optimization. */
 
 type Segment = { id: string; fingerprint?: string; offset: number; durationSeconds: number; name?: string };
@@ -76,6 +86,7 @@ export function ExportRangePlayback({
   onRegion?: () => void;
   captureReady?: boolean;
 }) {
+  const { preferences: shortcutPreferences } = useShortcutPreferences();
   const [resetMessage, setResetMessage] = React.useState('');
   const [muted, setMuted] = React.useState(false);
   const [position, setPosition] = React.useState(0);
@@ -366,14 +377,24 @@ export function ExportRangePlayback({
     const handle = (event: KeyboardEvent) => {
       const video = videoRef.current;
       if (!video || video.readyState < 2) return;
-      const overlay = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],dialog[open]')]
+      const overlay = [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],dialog[open],[data-shortcut-settings-popover="true"]')]
         .some(element => element.getClientRects().length > 0);
-      const action = reviewShortcut({
-        key: event.key, ctrlKey: event.ctrlKey, altKey: event.altKey,
-        metaKey: event.metaKey, shiftKey: event.shiftKey, repeat: event.repeat,
-        isComposing: event.isComposing, defaultPrevented: event.defaultPrevented,
-        ...reviewShortcutContext(event.target), overlay,
-      });
+      const action = reviewShortcut(
+        {
+          key: event.key,
+          code: event.code,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+          repeat: event.repeat,
+          isComposing: event.isComposing,
+          defaultPrevented: event.defaultPrevented,
+          ...reviewShortcutContext(event.target),
+          overlay,
+        },
+        shortcutPreferences,
+      );
       if (!action || (action === 'capture' && (!captureReady || !onCapture)) || (action === 'region' && (!captureReady || !onRegion))) return;
       event.preventDefault();
       if (action === 'play') togglePlay();
@@ -441,6 +462,7 @@ export function ExportRangePlayback({
         </span>
         {captureAction}
         <div className="ml-auto flex items-center gap-2">
+          <ShortcutSettingsPopover scope="review" />
           <Button
             variant="ghost"
             size="icon-lg"
@@ -582,10 +604,21 @@ export function ExportRangePlayback({
               variant="outline"
               size="lg"
               onClick={() => change('startSeconds', currentPosition())}
-              title="将当前画面设为起点 (I)，按关键帧对齐"
-              aria-keyshortcuts="I"
+              title={formatShortcutTitle(
+                '将当前画面设为起点',
+                'start',
+                shortcutPreferences,
+                '，按关键帧对齐',
+              )}
+              aria-keyshortcuts={formatAriaKeyShortcuts(
+                'start',
+                shortcutPreferences,
+              )}
             >
-              设为起点 <KeyHint>I</KeyHint>
+              设为起点{' '}
+              <KeyHint>
+                {formatShortcutHint('start', shortcutPreferences)}
+              </KeyHint>
             </Button>
           </div>
           <div className="review-trim-boundary flex items-center gap-2">
@@ -618,10 +651,20 @@ export function ExportRangePlayback({
               variant="outline"
               size="lg"
               onClick={() => change('endSeconds', currentPosition() + 1 / 30)}
-              title="将当前画面设为终点 (O)"
-              aria-keyshortcuts="O"
+              title={formatShortcutTitle(
+                '将当前画面设为终点',
+                'end',
+                shortcutPreferences,
+              )}
+              aria-keyshortcuts={formatAriaKeyShortcuts(
+                'end',
+                shortcutPreferences,
+              )}
             >
-              设为终点 <KeyHint>O</KeyHint>
+              设为终点{' '}
+              <KeyHint>
+                {formatShortcutHint('end', shortcutPreferences)}
+              </KeyHint>
             </Button>
           </div>
         </div>

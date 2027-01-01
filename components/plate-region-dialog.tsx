@@ -8,7 +8,6 @@ import {
   Columns2,
   Crosshair,
   Hand,
-  Keyboard,
   LoaderCircle,
   Minus,
   Moon,
@@ -28,6 +27,17 @@ import {
 } from './ui/dialog';
 import { Button } from './ui/button';
 import { Slider } from './ui/slider';
+import {
+  ShortcutSettingsPopover,
+  useShortcutPreferences,
+} from './shortcut-settings-popover';
+import {
+  formatAriaKeyShortcuts,
+  formatShortcutHint,
+  formatShortcutTitle,
+  matchesCharacterShortcutRelease,
+  plateCharacterShortcut,
+} from '@/lib/review/shortcuts';
 import type { PlateCandidate } from '@/lib/recognition/event-analyzer';
 import type { NormalizedBox } from '@/lib/recognition/ocr-geometry';
 import type { PlateRegionResult, RegionSuperResolutionMode } from '@/lib/recognition/plate-region';
@@ -131,18 +141,6 @@ const SR_MODE_OPTIONS: Array<{ value: RegionSuperResolutionMode; label: string; 
   { value: '4x', label: '4× 超分', title: 'Apple Silicon VideoToolbox 分块 4× 神经超分（速度快）' },
   { value: '4x-hq', label: '4× 精修', title: 'VideoToolbox 高质量 4× 模型精修（细节更锐利，耗时略长）' },
   { value: 'off', label: '原图', title: '跳过超分增强，直接显示并识别原始帧裁剪' },
-];
-
-const SHORTCUT_ITEMS: Array<{ keys: string; desc: string }> = [
-  { keys: '拖动', desc: '框选车辆或车牌' },
-  { keys: 'Enter', desc: '填入首选车牌 / 识别' },
-  { keys: 'C', desc: '按住对比原图 1×' },
-  { keys: 'F', desc: '聚焦并放大选区' },
-  { keys: 'V / H', desc: '切换框选 / 拖动' },
-  { keys: 'Space', desc: '按住临时拖动画布' },
-  { keys: '方向键', desc: '微调选框（+Shift 加快）' },
-  { keys: '+ / − / 0', desc: '缩放与复位视图' },
-  { keys: 'Esc', desc: '取消识别 / 清除选框' },
 ];
 
 function boxKey(box: NormalizedBox | null): string {
@@ -574,12 +572,22 @@ export function PlateRegionDialog({
     setBox((current) => (current ? stepNormalizedBoxSize(current, delta, MIN_BOX_NORM) : current));
   }, []);
 
-  // Dialog-scoped keyboard shortcuts (Space pan safety + hold C to peek 1x original).
+  const { preferences: shortcutPreferences } = useShortcutPreferences();
+
+  // Dialog-scoped keyboard shortcuts (Space pan safety + hold compare to peek 1x original).
   React.useEffect(() => {
+    const isTyping = (el: Element | null) =>
+      isRegionTypingTarget(el) || Boolean(el?.closest('[data-shortcut-recorder="true"]'));
     const onKeyDown = (event: KeyboardEvent) => {
       const el = event.target instanceof Element ? event.target : null;
-      if (event.isComposing || isRegionTypingTarget(el)) return;
-      if (event.code === 'Space') {
+      if (event.isComposing || isTyping(el)) return;
+      if (
+        event.key === 'Escape' &&
+        Boolean(document.querySelector('[data-shortcut-recorder="true"]'))
+      ) {
+        return;
+      }
+      if (event.code === 'Space' && !showShortcuts) {
         // When the stage itself is focused with no active selection, let stage onKeyDown insert a default crop.
         if (event.target === stageRef.current && !boxRef.current && loadedRef.current) return;
         if (!shouldInterceptRegionSpaceKey({ target: el, isComposing: event.isComposing, phase: 'keydown' })) {
@@ -592,67 +600,89 @@ export function PlateRegionDialog({
         }
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === 'Escape') {
-        if (showShortcuts) {
-          event.preventDefault();
-          event.stopPropagation();
-          setShowShortcuts(false);
+      if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (event.key === 'Escape') {
+          if (showShortcuts) {
+            event.preventDefault();
+            event.stopPropagation();
+            setShowShortcuts(false);
+            return;
+          }
+          if (busyRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            requestRef.current?.abort();
+            setBusy(false);
+            setErrorMessage('已取消本次识别。');
+            return;
+          }
+          if (boxRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            clearSelection();
+          }
           return;
         }
-        if (busyRef.current) {
+        if (event.key === 'Enter' && !event.repeat && !showShortcuts) {
+          if (isRegionInteractiveTarget(el)) return;
+          const activeBox = boxRef.current;
+          if (!loadedRef.current || busyRef.current || !activeBox || activeBox.width < MIN_BOX_NORM || activeBox.height < MIN_BOX_NORM) {
+            return;
+          }
           event.preventDefault();
-          event.stopPropagation();
-          requestRef.current?.abort();
-          setBusy(false);
-          setErrorMessage('已取消本次识别。');
+          if (freshResult && uniqueCandidates.length > 0 && onApplyPlate) {
+            applyCandidate(uniqueCandidates[0].text, uniqueCandidates[0]);
+          } else {
+            void recognize();
+          }
           return;
         }
-        if (boxRef.current) {
-          event.preventDefault();
-          event.stopPropagation();
-          clearSelection();
-        }
-        return;
       }
-      if (event.key === 'Enter' && !event.repeat) {
-        if (isRegionInteractiveTarget(el)) return;
-        const activeBox = boxRef.current;
-        if (!loadedRef.current || busyRef.current || !activeBox || activeBox.width < MIN_BOX_NORM || activeBox.height < MIN_BOX_NORM) {
-          return;
-        }
-        event.preventDefault();
-        if (freshResult && uniqueCandidates.length > 0 && onApplyPlate) {
-          applyCandidate(uniqueCandidates[0].text, uniqueCandidates[0]);
-        } else {
-          void recognize();
-        }
-        return;
-      }
-      if (!loadedRef.current) return;
-      const key = event.key.toLowerCase();
-      if (key === 'c' && !event.repeat && boxRef.current) {
+      if (!loadedRef.current || showShortcuts) return;
+
+      const charAction = plateCharacterShortcut(
+        {
+          key: event.key,
+          code: event.code,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+          repeat: event.repeat,
+          isComposing: event.isComposing,
+          defaultPrevented: event.defaultPrevented,
+          editing: isTyping(el),
+        },
+        shortcutPreferences,
+      );
+      if (charAction === 'compare' && boxRef.current) {
         event.preventDefault();
         setCompareHold(true);
-      } else if (key === '=' || key === '+') {
+      } else if (charAction === 'zoom-in') {
         event.preventDefault();
         applyView(zoomRef.current + REGION_ZOOM_STEP);
-      } else if (key === '-') {
+      } else if (charAction === 'zoom-out') {
         event.preventDefault();
         applyView(zoomRef.current - REGION_ZOOM_STEP);
-      } else if (key === '0') {
+      } else if (charAction === 'zoom-reset') {
         event.preventDefault();
         applyView(REGION_MIN_ZOOM, { x: 0, y: 0 });
-      } else if (key === 'f' && boxRef.current) {
+      } else if (charAction === 'focus-selection' && boxRef.current) {
         event.preventDefault();
         focusSelection();
-      } else if (key === 'v') {
+      } else if (charAction === 'tool-select') {
         event.preventDefault();
         setTool('select');
-      } else if (key === 'h' && zoomRef.current > REGION_MIN_ZOOM) {
+      } else if (charAction === 'tool-pan' && zoomRef.current > REGION_MIN_ZOOM) {
         event.preventDefault();
         setTool('pan');
-      } else if (boxRef.current && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      } else if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        boxRef.current &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)
+      ) {
         // Let focused resize handles and sliders process Arrow keys directly.
         if (el?.closest('[data-resize-handle],[role="slider"]')) return;
         event.preventDefault();
@@ -680,7 +710,13 @@ export function PlateRegionDialog({
           spacePressedRef.current = false;
           setSpacePressed(false);
         }
-      } else if (event.key.toLowerCase() === 'c') {
+      } else if (
+        matchesCharacterShortcutRelease(
+          'compare',
+          { key: event.key, code: event.code },
+          shortcutPreferences,
+        )
+      ) {
         setCompareHold(false);
       }
     };
@@ -701,7 +737,7 @@ export function PlateRegionDialog({
       window.removeEventListener('keyup', onKeyUp, { capture: true });
       window.removeEventListener('blur', onBlur);
     };
-  }, [applyCandidate, applyView, clearSelection, focusSelection, freshResult, onApplyPlate, recognize, showShortcuts, uniqueCandidates]);
+  }, [applyCandidate, applyView, clearSelection, focusSelection, freshResult, onApplyPlate, recognize, shortcutPreferences, showShortcuts, uniqueCandidates]);
 
   const finishDrag = (event?: React.PointerEvent<HTMLElement>) => {
     const drag = dragRef.current;
@@ -864,7 +900,16 @@ export function PlateRegionDialog({
   return (
     <Dialog
       open
-      onOpenChange={(open) => {
+      onOpenChange={(open, eventDetails) => {
+        if (
+          !open &&
+          eventDetails?.reason === 'escape-key' &&
+          (showShortcuts ||
+            Boolean(document.querySelector('[data-shortcut-recorder="true"]')))
+        ) {
+          eventDetails.cancel();
+          return;
+        }
         if (!open) {
           requestRef.current?.abort();
           previewAbortRef.current?.abort();
@@ -938,37 +983,14 @@ export function PlateRegionDialog({
             </Button>
 
             {/* Keyboard shortcuts popover trigger */}
-            <Button
-              type="button"
-              size="icon-sm"
-              variant={showShortcuts ? 'secondary' : 'ghost'}
-              aria-label="键盘快捷键"
-              aria-expanded={showShortcuts}
-              title="查看快捷键"
+            <ShortcutSettingsPopover
+              scope="plate"
+              open={showShortcuts}
+              onOpenChange={setShowShortcuts}
+              buttonSize="icon-sm"
               className="size-7"
-              onClick={() => setShowShortcuts((prev) => !prev)}
-            >
-              <Keyboard className="size-3.5" />
-            </Button>
+            />
           </div>
-
-          {showShortcuts && (
-            <section
-              aria-label="快捷键说明"
-              className="absolute right-8 top-full z-30 mt-1.5 w-64 rounded-xl bg-popover p-3 text-popover-foreground shadow-lg ring-1 ring-border"
-            >
-              <ul className="space-y-1.5 text-xs">
-                {SHORTCUT_ITEMS.map((item) => (
-                  <li key={item.keys} className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">{item.desc}</span>
-                    <kbd className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
-                      {item.keys}
-                    </kbd>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
         </header>
 
         {/* Main workspace: Immersive dark canvas + Clean neutral inspector */}
@@ -1154,7 +1176,8 @@ export function PlateRegionDialog({
                 type="button"
                 aria-label="框选"
                 aria-pressed={!panModeActive}
-                title="框选与微调 (V)"
+                title={formatShortcutTitle('框选与微调', 'tool-select', shortcutPreferences)}
+                aria-keyshortcuts={formatAriaKeyShortcuts('tool-select', shortcutPreferences)}
                 disabled={!loaded}
                 onClick={() => setTool('select')}
                 className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors disabled:opacity-40 ${
@@ -1181,7 +1204,12 @@ export function PlateRegionDialog({
                 type="button"
                 aria-label="拖动"
                 aria-pressed={panModeActive}
-                title="拖动画布 (H 或按住空格)"
+                title={
+                  formatShortcutHint('tool-pan', shortcutPreferences)
+                    ? `拖动画布 (${formatShortcutHint('tool-pan', shortcutPreferences)} 或按住空格)`
+                    : '拖动画布 (按住空格)'
+                }
+                aria-keyshortcuts={formatAriaKeyShortcuts('tool-pan', shortcutPreferences)}
                 disabled={!loaded || zoom <= REGION_MIN_ZOOM}
                 onClick={() => setTool('pan')}
                 className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-xs font-medium transition-colors disabled:opacity-40 ${
@@ -1197,7 +1225,8 @@ export function PlateRegionDialog({
               <button
                 type="button"
                 aria-label="缩小"
-                title="缩小 (−)"
+                title={formatShortcutTitle('缩小', 'zoom-out', shortcutPreferences)}
+                aria-keyshortcuts={formatAriaKeyShortcuts('zoom-out', shortcutPreferences)}
                 disabled={!loaded || zoom <= REGION_MIN_ZOOM}
                 onClick={() => applyView(zoomRef.current - REGION_ZOOM_STEP)}
                 className="inline-flex size-7 items-center justify-center rounded-full text-zinc-200 transition-colors hover:bg-white/10 disabled:opacity-35"
@@ -1213,7 +1242,8 @@ export function PlateRegionDialog({
               <button
                 type="button"
                 aria-label="放大"
-                title="放大 (+)"
+                title={formatShortcutTitle('放大', 'zoom-in', shortcutPreferences)}
+                aria-keyshortcuts={formatAriaKeyShortcuts('zoom-in', shortcutPreferences)}
                 disabled={!loaded || zoom >= REGION_MAX_ZOOM}
                 onClick={() => applyView(zoomRef.current + REGION_ZOOM_STEP)}
                 className="inline-flex size-7 items-center justify-center rounded-full text-zinc-200 transition-colors hover:bg-white/10 disabled:opacity-35"
@@ -1226,7 +1256,8 @@ export function PlateRegionDialog({
               <button
                 type="button"
                 aria-label="复位缩放"
-                title="复位视图 (0)"
+                title={formatShortcutTitle('复位视图', 'zoom-reset', shortcutPreferences)}
+                aria-keyshortcuts={formatAriaKeyShortcuts('zoom-reset', shortcutPreferences)}
                 disabled={!loaded || (zoom === REGION_MIN_ZOOM && pan.x === 0 && pan.y === 0)}
                 onClick={() => applyView(REGION_MIN_ZOOM, { x: 0, y: 0 })}
                 className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs text-zinc-200 transition-colors hover:bg-white/10 disabled:opacity-35"
@@ -1237,7 +1268,8 @@ export function PlateRegionDialog({
               <button
                 type="button"
                 aria-label="聚焦选区"
-                title="聚焦选区 (F)"
+                title={formatShortcutTitle('聚焦选区', 'focus-selection', shortcutPreferences)}
+                aria-keyshortcuts={formatAriaKeyShortcuts('focus-selection', shortcutPreferences)}
                 disabled={!loaded || !boxIsValid}
                 onClick={focusSelection}
                 className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs text-zinc-200 transition-colors hover:bg-white/10 disabled:opacity-35"
@@ -1285,7 +1317,12 @@ export function PlateRegionDialog({
                     aria-label="原图与超分对比"
                     aria-pressed={compareMode}
                     disabled={!canCompare}
-                    title="开启滑动对比（或按住 C 键临时查看原图）"
+                    title={
+                      formatShortcutHint('compare', shortcutPreferences)
+                        ? `开启滑动对比（或按住 ${formatShortcutHint('compare', shortcutPreferences)} 键临时查看原图）`
+                        : '开启滑动对比'
+                    }
+                    aria-keyshortcuts={formatAriaKeyShortcuts('compare', shortcutPreferences)}
                     onClick={() => setCompareMode((prev) => !prev)}
                     className={`inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors disabled:opacity-35 ${
                       compareMode

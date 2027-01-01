@@ -56,7 +56,19 @@ async function run() {
       if (!value || typeof value !== 'object' || Array.isArray(value) ||
         typeof value.directory !== 'string' || value.directory.length > 4096 ||
         !Number.isFinite(value.timeOffsetSeconds)) throw Error('导入偏好无效。');
-      return savePreferences({ import: { directory: value.directory, timeOffsetSeconds: value.timeOffsetSeconds } });
+      const nextImport = {
+        directory: value.directory,
+        timeOffsetSeconds: value.timeOffsetSeconds,
+      };
+      if (value.shortcuts !== undefined) {
+        if (!value.shortcuts || typeof value.shortcuts !== 'object' || Array.isArray(value.shortcuts)) {
+          throw Error('快捷键偏好无效。');
+        }
+        const serialized = JSON.stringify(value.shortcuts);
+        if (serialized.length > 8192) throw Error('快捷键偏好过大。');
+        nextImport.shortcuts = value.shortcuts;
+      }
+      return savePreferences({ import: nextImport });
     }
     case 'library-get':
       return (await preferences()).query ?? null;
