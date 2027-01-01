@@ -583,7 +583,16 @@ try {
     pluginChild.stderr.on('data', (chunk) => process.stderr.write(chunk));
   });
   try {
-    const pluginsListRes = await fetch(pluginBase + '/api/local/plugins');
+    const desktopHeaders = {
+      'content-type': 'application/json',
+      'x-accidant-desktop-token': 'local-integration-desktop-token',
+    };
+    const unauthPluginsRes = await fetch(pluginBase + '/api/local/plugins');
+    assert.equal(unauthPluginsRes.status, 403);
+    assert.equal((await unauthPluginsRes.json()).error?.code, 'mygo_session_required');
+    const pluginsListRes = await fetch(pluginBase + '/api/local/plugins', {
+      headers: { 'x-accidant-desktop-token': 'local-integration-desktop-token' },
+    });
     assert.equal(pluginsListRes.status, 200);
     const pluginsList = await pluginsListRes.json();
     const aiPlugin = pluginsList.plugins.find((p) => p.id === 'builtin.judgment.gemini');
@@ -591,10 +600,6 @@ try {
     assert.equal(aiPlugin.name, '第三方 AI 研判');
     assert.equal(aiPlugin.manifest.secretSlots[0].label, '第三方 API Key');
     assert.deepEqual(aiPlugin.manifest.configSchema.properties.protocol.enum, ['gemini', 'openai-compatible']);
-    const desktopHeaders = {
-      'content-type': 'application/json',
-      'x-accidant-desktop-token': 'local-integration-desktop-token',
-    };
     const saveAiRes = await fetch(pluginBase + '/api/local/plugins/builtin.judgment.gemini/state', {
       method: 'PUT',
       headers: desktopHeaders,
