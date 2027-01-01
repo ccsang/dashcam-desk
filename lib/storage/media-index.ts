@@ -9,6 +9,7 @@ import { resolveCaseState, activeExport, contentFingerprint } from '../history/l
 import {canTransferOffline, offlineStates} from '../history/lifecycle.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { access, copyFile, lstat, mkdir, realpath, rename, unlink } from 'node:fs/promises';
 import {
   dirname,
   isAbsolute,
@@ -812,6 +813,78 @@ export class MediaIndex {
       // cache directory leaves the durable history row usable as text.
       if (temporary && existsSync(temporary)) {
         try { unlinkSync(temporary); } catch { /* Ignore cache cleanup failures. */ }
+      }
+    }
+  }
+
+  /**
+   * Async counterpart to `cacheHistoryPhoto` for scans and hydration so photo
+   * preview copies do not block the Node.js event loop.
+   */
+  async cacheHistoryPhotoAsync(mediaOrId: IndexedMediaFile | string): Promise<void> {
+    if (!this.database.isOpen) return;
+    const media = typeof mediaOrId === 'string' ? this.getMediaById(mediaOrId) : mediaOrId;
+    if (!media || media.kind !== 'photo' || media.size < 0 || media.size > MAX_HISTORY_PREVIEW_BYTES) return;
+    const extension = media.extension.toLowerCase();
+    if (!['jpg', 'jpeg', 'png'].includes(extension)) return;
+    if (!this.database.prepare('SELECT 1 FROM case_history WHERE case_id=?').get(media.id)) return;
+    let temporary: string | null = null;
+    try {
+      const info = await lstat(media.path);
+      if (!info.isFile() || info.isSymbolicLink()) return;
+      const canonical = await realpath(media.path);
+      if (normalizeAbsolutePath(canonical) !== media.path ||
+          info.size !== media.size || Math.trunc(info.mtimeMs) !== Math.trunc(media.mtimeMs)) return;
+      if (!this.database.isOpen) return;
+      const directory = resolve(dirname(this.databasePath), '.history-previews');
+      await mkdir(directory, { recursive: true });
+      const path = resolve(directory, `${media.id}.${extension}`);
+      const sourceFingerprint = this.fingerprint(media);
+      if (!this.database.isOpen) return;
+      const existing = this.database.prepare(
+        'SELECT path,source_fingerprint FROM case_history_previews WHERE case_id=? AND preview_key=?',
+      ).get(media.id, 'thumbnail') as MediaRow | undefined;
+      if (nullableString(existing?.path ?? null) === path &&
+          nullableString(existing?.source_fingerprint ?? null) === sourceFingerprint) {
+        try {
+          await access(path);
+          return;
+        } catch {
+          // Cached preview file is missing on disk; recreate it below.
+        }
+      }
+      temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+      await copyFile(media.path, temporary);
+      if (!this.database.isOpen) return;
+      // The indexed stat can race a file that is still being written on an SD
+      // card. Never make an over-limit or partial copy durable.
+      const copied = await lstat(temporary);
+      if (!copied.isFile() || copied.size !== info.size || copied.size > MAX_HISTORY_PREVIEW_BYTES) {
+        return;
+      }
+      await rename(temporary, path);
+      temporary = null;
+      const cached = await lstat(path);
+      if (!cached.isFile() || cached.size !== info.size || cached.size > MAX_HISTORY_PREVIEW_BYTES) {
+        await unlink(path);
+        return;
+      }
+      if (!this.database.isOpen) return;
+      this.database.prepare(`INSERT INTO case_history_previews(
+          case_id,preview_key,preview_kind,path,source_fingerprint,mime_type,size_bytes,mtime_ms,created_at_ms)
+        VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(case_id,preview_key) DO UPDATE SET
+          preview_kind=excluded.preview_kind,path=excluded.path,
+          source_fingerprint=excluded.source_fingerprint,mime_type=excluded.mime_type,
+          size_bytes=excluded.size_bytes,mtime_ms=excluded.mtime_ms,created_at_ms=excluded.created_at_ms`)
+        .run(media.id, 'thumbnail', 'thumbnail', path, sourceFingerprint, media.mimeType,
+          cached.size, Math.trunc(cached.mtimeMs), Date.now());
+    } catch {
+      // Best effort. A missing SD card, an unsupported image, or a read-only
+      // cache directory leaves the durable history row usable as text.
+    } finally {
+      if (temporary) {
+        try { await unlink(temporary); } catch { /* Ignore cache cleanup failures. */ }
       }
     }
   }
@@ -1864,7 +1937,10 @@ export class MediaIndex {
     return scanId;
   }
 
-  upsertMediaFile(input: MediaFileUpsertInput, options: { history?: boolean } = {}): MediaFileUpsertResult {
+  upsertMediaFile(
+    input: MediaFileUpsertInput,
+    options: { history?: boolean; cachePhoto?: boolean } = {},
+  ): MediaFileUpsertResult {
     const absolutePath = normalizeAbsolutePath(input.path);
     const rootPath = normalizeAbsolutePath(input.rootPath);
     if (!isPathInside(rootPath, absolutePath)) {
@@ -1904,7 +1980,9 @@ export class MediaIndex {
       | undefined;
     if (!row) throw new Error('Media index failed to return an upserted row.');
     const file = mediaFromRow(row);
-    if (file.kind === 'photo' && options.history !== false) this.syncCaseHistory(file.id);
+    if (file.kind === 'photo' && options.history !== false) {
+      this.syncCaseHistory(file.id, options.cachePhoto !== false);
+    }
     return { change, file };
   }
 
@@ -2034,7 +2112,11 @@ export class MediaIndex {
     return row ? rootFromRow(row) : null;
   }
 
-  setMediaMetadata(id: string, metadata: unknown, options: { history?: boolean } = {}): boolean {
+  setMediaMetadata(
+    id: string,
+    metadata: unknown,
+    options: { history?: boolean; cachePhoto?: boolean } = {},
+  ): boolean {
     const metadataJson = JSON.stringify(metadata);
     if (metadataJson === undefined) {
       throw new TypeError('Media metadata must be JSON serializable.');
@@ -2042,7 +2124,9 @@ export class MediaIndex {
     const result = this.database
       .prepare('UPDATE media_files SET metadata_json = ? WHERE opaque_id = ?')
       .run(metadataJson, id);
-    if (Number(result.changes) > 0 && options.history !== false) this.syncCaseHistory(id);
+    if (Number(result.changes) > 0 && options.history !== false) {
+      this.syncCaseHistory(id, options.cachePhoto !== false);
+    }
     return Number(result.changes) > 0;
   }
 
